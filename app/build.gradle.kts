@@ -17,7 +17,7 @@ android {
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
         versionCode = 26
-        versionName = "1.7.1"
+        versionName = "1.7.2"
 
         // Embedded Python (Chaquopy) for the Apple Music backend. Python 3.12+ ships
         // 64-bit native libraries only, so the app no longer builds for armeabi-v7a/x86.
