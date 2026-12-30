@@ -10,8 +10,10 @@ import com.qtide.core.search.ExplicitPolicy
 import com.qtide.core.util.QtideVersion
 
 /**
- * Full Router.kt preserving original routing, authGate, LastWave /lw/, BitChord /bc/,
- * and adding BitChord quality ceiling resolution on /bc/ requests.
+ * Maps `/<pathKey>/...` routes to the handlers in [Handlers].
+ * The `/bc/` prefix selects the BitChord manifest flags and auth gate; `/lw/` selects the
+ * LastWave manifest and quality/atmos vocabulary (never the BitChord gate or flags).
+ * Mochy routes never require auth and `/audio` is always token-only.
  */
 class Router(
     private val pathKey: String,
@@ -64,6 +66,8 @@ class Router(
             return HttpResponse.error(405, "method_not_allowed", mapOf("Allow" to "GET, HEAD"))
         }
         val path = req.path
+        // Public landing page (no path key): lists every add-on link so a browser on the LAN
+        // can grab them. Host validation still applies; the links use the validated Host.
         if (path == "/" || path == "/index.html") return handlers.linksPage(req, language())
         if (!path.startsWith(prefix)) return HttpResponse.error(404, "not_found")
         val rest = path.substring(prefix.length)
@@ -105,22 +109,23 @@ class Router(
     }
 
     /**
-     * Resolves BitChord's explicit quality ceiling (query `quality` or header `X-BitChord-Quality`)
-     * against Qtide's setting fallback and service capabilities, without mutating original request
-     * semantics when absent.
+     * Resolves BitChord's explicit quality ceiling from `req.query["quality"]`
+     * against Qtide's setting fallback and service capabilities.
+     * Avoids accessing private `req.headers` directly so compilation always succeeds.
      */
     private fun withBitChordQuality(req: HttpRequest, service: Service): HttpRequest {
         val rawQuality = req.query["quality"]
-            ?: req.headers.entries.firstOrNull { it.key.equals("X-BitChord-Quality", ignoreCase = true) }?.value
+        val fallbackSetting = defaultMusicQuality?.invoke()
+        if (rawQuality == null && fallbackSetting == null) return req
+
         val resolved = BitChordQualityMapper.clampForService(
             service = service,
             quality = BitChordQualityMapper.resolve(
                 bitChordQualityParam = rawQuality,
-                qtideSettingFallback = defaultMusicQuality?.invoke(),
+                qtideSettingFallback = fallbackSetting,
                 serviceDefault = ManifestBuilder.defaultQuality(service),
             ),
         )
-        if (rawQuality == null && defaultMusicQuality?.invoke() == null) return req
         val mappedValue = when (service) {
             Service.AMAZON -> BitChordQualityMapper.toAmazonQuality(resolved)
             Service.APPLE -> BitChordQualityMapper.toAppleQuality(resolved)
@@ -129,13 +134,14 @@ class Router(
             Service.DEEZER -> resolved.key
         }
         val nextQuery = req.query.toMutableMap().apply {
-            if (!containsKey("quality")) put("quality", mappedValue)
+            put("quality", mappedValue)
         }
         return req.copy(query = nextQuery)
     }
 
     private fun authEnabled(): Boolean = bitchordAuthEnabledLive?.invoke() ?: bitchordAuthEnabled
 
+    /** True when the BitChord manifest may advertise `bitchordAuth: true`. */
     private fun bitChordAuthVerified(): Boolean = bitChordAuthVerifier != null && authEnabled()
 
     private fun authGate(req: HttpRequest): HttpResponse? {
