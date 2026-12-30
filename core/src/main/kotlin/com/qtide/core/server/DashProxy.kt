@@ -9,8 +9,10 @@ import java.math.BigInteger
 import java.net.URI
 import java.util.Locale
 import javax.xml.XMLConstants
+import javax.xml.parsers.DocumentBuilder
 import javax.xml.parsers.DocumentBuilderFactory
 import javax.xml.transform.OutputKeys
+import javax.xml.transform.Transformer
 import javax.xml.transform.TransformerFactory
 import javax.xml.transform.dom.DOMSource
 import javax.xml.transform.stream.StreamResult
@@ -21,24 +23,9 @@ import kotlin.math.roundToLong
  * through Qtide's own loopback server (`<localBase>/d/<index>`) instead of directly from
  * the upstream CDN.
  *
- * Why: client apps sandbox add-ons by host allowlist. Tidal serves its DASH segments from
- * rotating CloudFront hosts with signed query strings (`Policy`, `Signature`) that cannot
- * be declared in a manifest `domains` list and trip secret scanners, so ExoPlayer's segment
- * requests are refused and playback fails with "stream interrupted". Dolby Atmos is DASH
- * too, so it never played at all. Serving the manifest with same-origin segment URLs and
- * proxying the bytes through [UpstreamProxy] keeps every request on the loopback origin,
- * never exposes upstream URLs to clients, and lets signed URLs be refreshed on re-resolve.
- *
- * Supported addressing modes:
- *  - `SegmentTemplate` (`$Number$`, `$Time$`, `$Bandwidth$`, `$RepresentationID$`, `$$`;
- *    `<SegmentTimeline>` with positive/negative `r`, or fixed `duration` + period duration);
- *  - `SegmentList` (`<Initialization sourceURL>`, `<SegmentTimeline>`, `<SegmentURL media>`);
- *  - `SegmentBase` (single file as `<BaseURL>`, optional `<Initialization>`/`<RepresentationIndex>`).
- *
- * Every representation is expanded into an explicit `<SegmentList>` with absolute local
- * URLs. Remote `<BaseURL>` carriers and the original template elements are dropped so the
- * served XML contains no upstream host. Returns null when the manifest cannot be rewritten
- * completely; the caller then falls back to serving it unchanged.
+ * Also exposes [extractRepresentations] for callers that only need the upstream segment
+ * URLs (e.g. native file assembly in [com.qtide.core.sources.tidal.TidalClient]) without
+ * paying the cost of DOM cleanup and XML serialization.
  */
 object DashProxy {
     /** Rewritten manifest bytes plus the upstream URL behind each `d/<index>` route. */
@@ -73,17 +60,65 @@ object DashProxy {
     private val ISO_DURATION = Regex("^P(?:(\\d+)D)?(?:T(?:(\\d+)H)?(?:(\\d+)M)?(?:(\\d+(?:\\.\\d+)?)S)?)?$")
     private val TEMPLATE_TOKEN = Regex("^([A-Za-z]+)(%0?\\d+d)?$")
 
+    private val BUILDER_LOCAL: ThreadLocal<DocumentBuilder> = ThreadLocal.withInitial {
+        val factory = DocumentBuilderFactory.newInstance()
+        factory.isNamespaceAware = false
+        factory.isValidating = false
+        trySetFeature(factory, "http://apache.org/xml/features/disallow-doctype-decl", true)
+        trySetFeature(factory, "http://xml.org/sax/features/external-general-entities", false)
+        trySetFeature(factory, "http://xml.org/sax/features/external-parameter-entities", false)
+        trySetFeature(factory, "http://apache.org/xml/features/nonvalidating/load-external-dtd", false)
+        try {
+            factory.isXIncludeAware = false
+            factory.isExpandEntityReferences = false
+        } catch (_: Exception) {
+        }
+        factory.newDocumentBuilder().apply {
+            setEntityResolver { _, _ -> InputSource(ByteArrayInputStream(ByteArray(0))) }
+        }
+    }
+
+    private val TRANSFORMER_LOCAL: ThreadLocal<Transformer> = ThreadLocal.withInitial {
+        val factory = TransformerFactory.newInstance()
+        try {
+            factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true)
+        } catch (_: Exception) {
+        }
+        try {
+            factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "")
+        } catch (_: Exception) {
+        }
+        try {
+            factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_STYLESHEET, "")
+        } catch (_: Exception) {
+        }
+        factory.newTransformer().apply {
+            setOutputProperty(OutputKeys.ENCODING, "UTF-8")
+            setOutputProperty(OutputKeys.INDENT, "no")
+        }
+    }
+
     private class TimelineSeg(val time: Long, val duration: Long)
 
     private class RepRewrite(val rep: Element, val append: List<Element>)
 
     fun rewrite(xml: ByteArray, localBase: String): Rewritten? = try {
-        rewriteOrNull(xml, localBase.trimEnd('/'))
+        rewriteOrNull(xml, localBase.trimEnd('/'), serializeXml = true)
     } catch (_: Exception) {
         null
     }
 
-    private fun rewriteOrNull(xml: ByteArray, localBase: String): Rewritten? {
+    /**
+     * Fast path for native file assembly: parses representations and resolves upstream
+     * segment URLs without modifying or re-serializing the XML document.
+     */
+    fun extractRepresentations(xml: ByteArray): List<Representation>? = try {
+        rewriteOrNull(xml, "http://127.0.0.1", serializeXml = false)?.representations
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun rewriteOrNull(xml: ByteArray, localBase: String, serializeXml: Boolean): Rewritten? {
         val doc = parseSecurely(xml) ?: return null
         val root = doc.documentElement ?: return null
         if (localName(root) != "MPD") return null
@@ -91,7 +126,7 @@ object DashProxy {
         val periods = childElements(root, "Period")
         if (periods.isEmpty()) return null
         val segments = ArrayList<String>()
-        val rewrites = ArrayList<RepRewrite>()
+        val rewrites = if (serializeXml) ArrayList<RepRewrite>() else null
         val planned = ArrayList<Representation>()
         val mpdBase = firstBaseUrl(root, null)
         var repCount = 0
@@ -112,7 +147,7 @@ object DashProxy {
                         localBase = localBase,
                         segments = segments,
                     ) ?: return null
-                    rewrites += RepRewrite(rep, generated.elements)
+                    rewrites?.add(RepRewrite(rep, generated.elements))
                     planned += Representation(
                         codecs = attr(rep, "codecs").ifBlank { attr(adaptation, "codecs") },
                         mimeType = attr(rep, "mimeType").ifBlank { attr(adaptation, "mimeType") },
@@ -126,6 +161,10 @@ object DashProxy {
         }
         if (repCount == 0 || segments.isEmpty()) return null
 
+        if (!serializeXml) {
+            return Rewritten(ByteArray(0), segments, planned)
+        }
+
         // Every representation now carries absolute local URLs, so remote BaseURL carriers
         // and the original addressing elements can be dropped from the whole document.
         for (el in documentElements(root)) {
@@ -137,7 +176,7 @@ object DashProxy {
                 "Location" -> el.parentNode?.removeChild(el)
             }
         }
-        for (r in rewrites) for (node in r.append) r.rep.appendChild(node)
+        rewrites?.forEach { r -> for (node in r.append) r.rep.appendChild(node) }
 
         val bytes = serialize(doc) ?: return null
         return Rewritten(bytes, segments, planned)
@@ -152,8 +191,6 @@ object DashProxy {
         localBase: String,
         segments: MutableList<String>,
     ): Built? {
-        // The innermost scope that declares addressing decides the kind; same-kind elements
-        // further out contribute inherited attributes and children (outermost first).
         var kind: String? = null
         for (scope in scopes) {
             for (name in ADDRESSING) {
@@ -199,7 +236,6 @@ object DashProxy {
         val bandwidth = attr(rep, "bandwidth").toLongOrNull()
             ?.coerceIn(0L, Int.MAX_VALUE.toLong())?.toInt() ?: 0
 
-        // urlTime feeds $Time$ the way ExoPlayer builds it; mpdTime is the <S t="..."> value.
         val segs: List<LongArray>
         if (timelineEl != null) {
             val expanded = expandTimeline(timelineEl, timescale, periodDurationMs) ?: return null
@@ -598,22 +634,12 @@ object DashProxy {
     }
 
     private fun parseSecurely(xml: ByteArray): Document? = try {
-        val factory = DocumentBuilderFactory.newInstance()
-        factory.isNamespaceAware = false
-        factory.isValidating = false
-        trySetFeature(factory, "http://apache.org/xml/features/disallow-doctype-decl", true)
-        trySetFeature(factory, "http://xml.org/sax/features/external-general-entities", false)
-        trySetFeature(factory, "http://xml.org/sax/features/external-parameter-entities", false)
-        trySetFeature(factory, "http://apache.org/xml/features/nonvalidating/load-external-dtd", false)
-        try {
-            factory.isXIncludeAware = false
-            factory.isExpandEntityReferences = false
-        } catch (_: Exception) {
-        }
-        val builder = factory.newDocumentBuilder()
+        val builder = BUILDER_LOCAL.get()
+        builder.reset()
         builder.setEntityResolver { _, _ -> InputSource(ByteArrayInputStream(ByteArray(0))) }
         builder.parse(InputSource(ByteArrayInputStream(xml)))
     } catch (_: Exception) {
+        BUILDER_LOCAL.remove()
         null
     }
 
@@ -625,26 +651,12 @@ object DashProxy {
     }
 
     private fun serialize(doc: Document): ByteArray? = try {
-        val factory = TransformerFactory.newInstance()
-        try {
-            factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true)
-        } catch (_: Exception) {
-        }
-        try {
-            factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "")
-        } catch (_: Exception) {
-        }
-        try {
-            factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_STYLESHEET, "")
-        } catch (_: Exception) {
-        }
-        val transformer = factory.newTransformer()
-        transformer.setOutputProperty(OutputKeys.ENCODING, "UTF-8")
-        transformer.setOutputProperty(OutputKeys.INDENT, "no")
+        val transformer = TRANSFORMER_LOCAL.get()
         val out = ByteArrayOutputStream()
         transformer.transform(DOMSource(doc), StreamResult(out))
         out.toByteArray()
     } catch (_: Exception) {
+        TRANSFORMER_LOCAL.remove()
         null
     }
 }
