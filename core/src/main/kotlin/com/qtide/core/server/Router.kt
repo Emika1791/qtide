@@ -130,7 +130,16 @@ class Router(
             Service.AMAZON -> BitChordQualityMapper.toAmazonQuality(resolved)
             Service.APPLE -> BitChordQualityMapper.toAppleQuality(resolved)
             Service.TIDAL -> BitChordQualityMapper.toTidalQuality(resolved)
-            Service.QOBUZ -> BitChordQualityMapper.toQobuzFormatId(resolved).toString()
+            // Keep semantic quality keys for Qobuz so Quality.parse maps "hires" -> Quality.HIRES
+            // instead of falling back to LOSSLESS on numeric format_id strings like "27".
+            Service.QOBUZ -> when (resolved) {
+                BitChordQualityMapper.NormalizedQuality.ATMOS,
+                BitChordQualityMapper.NormalizedQuality.RA360,
+                BitChordQualityMapper.NormalizedQuality.HIRES -> "hires"
+                BitChordQualityMapper.NormalizedQuality.LOSSLESS -> "lossless"
+                BitChordQualityMapper.NormalizedQuality.HIGH -> "high"
+                BitChordQualityMapper.NormalizedQuality.LOW -> "low"
+            }
             Service.DEEZER -> resolved.key
         }
         val nextQuery = req.query.toMutableMap().apply {
