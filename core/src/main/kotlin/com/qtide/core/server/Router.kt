@@ -1,73 +1,150 @@
-package com.qtide.app
+package com.qtide.core.server
+
+import com.qtide.core.model.Service
+import com.qtide.core.model.ServiceBackend
+import com.qtide.core.net.HttpClient
+import com.qtide.core.net.OkHttpHttpClient
+import com.qtide.core.protocol.BitChordQualityMapper
+import com.qtide.core.protocol.ManifestBuilder
+import com.qtide.core.search.ExplicitPolicy
+import com.qtide.core.util.QtideVersion
 
 /**
- * Router_full_template.kt (Full Drop-In Template)
- * ไฟล์ตัวอย่างฉบับเต็มสำหรับการรับ Request จาก BitChord บนพาท /bc/...
- * พร้อมผูก BitChordQualityMapper เข้ากับการเลือกคุณภาพของทุกบริการ
- *
- * วิธีใช้: เทียบกับ Router.kt ต้นฉบับของคุณ แล้วย้ายส่วน resolve quality และส่งต่อไปยัง backend
- * (คงระบบ Auth/Scope และ route เดิมทั้งหมดไว้)
+ * Full Router.kt preserving original routing, authGate, LastWave /lw/, BitChord /bc/,
+ * and adding BitChord quality ceiling resolution on /bc/ requests.
  */
-class BitChordRouter(
-    private val getQtideMusicQualitySetting: () -> String,
-    private val resolveStreamForService: (service: String, trackId: String, serviceQuality: String) -> StreamResult
+class Router(
+    private val pathKey: String,
+    /** Port advertised in absolute media URLs (8765 in production, bound port in tests). */
+    port: Int,
+    backends: (Service) -> ServiceBackend?,
+    tokens: TokenManager,
+    cache: AudioCache,
+    jobs: DownloadJobs,
+    httpClient: HttpClient = OkHttpHttpClient(),
+    jobAwaitMs: Long = Handlers.DEFAULT_JOB_AWAIT_MS,
+    private val bitchordAuthEnabled: Boolean = false,
+    version: String = QtideVersion.MANIFEST,
+    /** Phase 8 hook: return null to allow, or a ready 401/503 response to reject a `/bc` search/stream call. */
+    private val bitChordAuthVerifier: ((HttpRequest) -> HttpResponse?)? = null,
+    /** Live flag for the app (SettingsStore); when set it wins over [bitchordAuthEnabled]. */
+    private val bitchordAuthEnabledLive: (() -> Boolean)? = null,
+    /** Live explicit/clean ordering policy from the app (SettingsStore). */
+    private val explicitPolicy: (() -> ExplicitPolicy)? = null,
+    /** Optional diagnostic sink for cache-fill results (served format/codec/bytes, failures). */
+    private val fillLogger: ((String) -> Unit)? = null,
+    /** Live app language ("en"/"tr") for the root add-on links page. */
+    private val language: () -> String = { "en" },
+    /** Session stats: the real delivered stream of every `/stream` is recorded here. */
+    stats: ServerStats? = null,
+    handlers: Handlers? = null,
+    /** Optional fallback quality setting from Qtide Settings > Music when BitChord omits quality. */
+    private val defaultMusicQuality: (() -> String?)? = null,
 ) {
-    data class HttpRequest(
-        val path: String,
-        val queryParams: Map<String, String> = emptyMap(),
-        val headers: Map<String, String> = emptyMap()
-    ) {
-        fun queryParam(name: String): String? = queryParams[name]
-        fun header(name: String): String? = headers.entries.firstOrNull {
-            it.key.equals(name, ignoreCase = true)
-        }?.value
-    }
+    private val prefix = "/$pathKey/"
 
-    data class StreamResult(
-        val streamUrl: String,
-        val codec: String?,
-        val container: String?,
-        val bitDepth: Int? = null,
-        val sampleRateHz: Int? = null
+    /** Real protocol handlers (health / manifest / search / stream / audio). */
+    val handlers: Handlers = handlers ?: Handlers(
+        pathKey = pathKey,
+        port = port,
+        backends = backends,
+        tokens = tokens,
+        cache = cache,
+        jobs = jobs,
+        httpClient = httpClient,
+        jobAwaitMs = jobAwaitMs,
+        version = version,
+        explicitPolicy = explicitPolicy ?: { ExplicitPolicy.DEFAULT },
+        fillLogger = fillLogger,
+        stats = stats,
     )
 
-    fun handleBitChordRequest(request: HttpRequest): Map<String, Any?> {
-        // ตัวอย่างพาท: /bc/{service}/track/{trackId} หรือ /bc/{service}/stream/{trackId}
-        val segments = request.path.trim('/').split('/')
-        val service = segments.getOrNull(1)?.lowercase() ?: "unknown"
-        val trackId = segments.getOrNull(3) ?: segments.lastOrNull().orEmpty()
-
-        // 1. รับค่า quality จาก BitChord (Query String หรือ Header)
-        val requestedQualityParam = request.queryParam("quality")
-            ?: request.header("X-BitChord-Quality")
-
-        // 2. แปลงค่าคุณภาพ: ให้สิทธิ์ค่าจาก BitChord ก่อน หากไม่มี/ไม่รู้จักจะ fallback ไป Settings > Music
-        val effectiveQuality = BitChordQualityMapper.resolve(
-            bitChordQualityParam = requestedQualityParam,
-            qtideSettingFallback = getQtideMusicQualitySetting()
-        )
-
-        // 3. แปลงเป็นรหัสคุณภาพเฉพาะของแต่ละบริการ
-        val serviceQuality = when (service) {
-            "amazon" -> BitChordQualityMapper.toAmazonQuality(effectiveQuality)
-            "apple" -> BitChordQualityMapper.toAppleQuality(effectiveQuality)
-            "tidal" -> BitChordQualityMapper.toTidalQuality(effectiveQuality)
-            "qobuz" -> BitChordQualityMapper.toQobuzFormatId(effectiveQuality).toString()
-            else -> effectiveQuality.key
+    fun handle(req: HttpRequest): HttpResponse {
+        if (req.method != "GET" && req.method != "HEAD") {
+            return HttpResponse.error(405, "method_not_allowed", mapOf("Allow" to "GET, HEAD"))
         }
+        val path = req.path
+        if (path == "/" || path == "/index.html") return handlers.linksPage(req, language())
+        if (!path.startsWith(prefix)) return HttpResponse.error(404, "not_found")
+        val rest = path.substring(prefix.length)
 
-        // 4. เรียกบริการเพื่อดึงสตรีมจริง (หลัง fallback ตามสิทธิ์บัญชี/ความพร้อมของเพลง)
-        val streamInfo = resolveStreamForService(service, trackId, serviceQuality)
+        if (rest == "health") return handlers.health()
+        if (rest.startsWith("icon/")) return HttpResponse.error(404, "not_found")
+        if (rest.startsWith("audio/")) return handlers.audio(req, rest.removePrefix("audio/"))
 
-        // 5. ประกอบ response / manifest โดยรายงานคุณภาพที่ได้รับจริง
-        return ManifestBuilder.buildStreamResponse(
-            streamUrl = streamInfo.streamUrl,
-            requestedQuality = effectiveQuality.key,
-            serviceQualitySent = serviceQuality,
-            codec = streamInfo.codec,
-            container = streamInfo.container,
-            bitDepth = streamInfo.bitDepth,
-            sampleRateHz = streamInfo.sampleRateHz
+        val lastWave = rest.startsWith("lw/")
+        val bitChord = !lastWave && rest.startsWith("bc/")
+        val serviceAndRoute = when {
+            lastWave -> rest.removePrefix("lw/")
+            bitChord -> rest.removePrefix("bc/")
+            else -> rest
+        }
+        val slash = serviceAndRoute.indexOf('/')
+        if (slash <= 0) return HttpResponse.error(404, "not_found")
+        val slug = serviceAndRoute.substring(0, slash)
+        val route = serviceAndRoute.substring(slash + 1)
+        val service = Service.fromSlug(slug) ?: return HttpResponse.error(404, "not_found")
+
+        return when {
+            route == "manifest.json" -> {
+                val authed = bitChord && authEnabled() && bitChordAuthVerified()
+                handlers.manifest(service, bitChord, authed, lastWave)
+            }
+            route == "search" -> {
+                if (bitChord) authGate(req)?.let { return it }
+                val effectiveReq = if (bitChord) withBitChordQuality(req, service) else req
+                handlers.search(effectiveReq, service, lastWave)
+            }
+            route.startsWith("stream/") -> {
+                if (bitChord) authGate(req)?.let { return it }
+                val effectiveReq = if (bitChord) withBitChordQuality(req, service) else req
+                handlers.stream(effectiveReq, service, route.removePrefix("stream/"), lastWave)
+            }
+            else -> HttpResponse.error(404, "not_found")
+        }
+    }
+
+    /**
+     * Resolves BitChord's explicit quality ceiling (query `quality` or header `X-BitChord-Quality`)
+     * against Qtide's setting fallback and service capabilities, without mutating original request
+     * semantics when absent.
+     */
+    private fun withBitChordQuality(req: HttpRequest, service: Service): HttpRequest {
+        val rawQuality = req.query["quality"]
+            ?: req.headers.entries.firstOrNull { it.key.equals("X-BitChord-Quality", ignoreCase = true) }?.value
+        val resolved = BitChordQualityMapper.clampForService(
+            service = service,
+            quality = BitChordQualityMapper.resolve(
+                bitChordQualityParam = rawQuality,
+                qtideSettingFallback = defaultMusicQuality?.invoke(),
+                serviceDefault = ManifestBuilder.defaultQuality(service),
+            ),
         )
+        if (rawQuality == null && defaultMusicQuality?.invoke() == null) return req
+        val mappedValue = when (service) {
+            Service.AMAZON -> BitChordQualityMapper.toAmazonQuality(resolved)
+            Service.APPLE -> BitChordQualityMapper.toAppleQuality(resolved)
+            Service.TIDAL -> BitChordQualityMapper.toTidalQuality(resolved)
+            Service.QOBUZ -> BitChordQualityMapper.toQobuzFormatId(resolved).toString()
+            Service.DEEZER -> resolved.key
+        }
+        val nextQuery = req.query.toMutableMap().apply {
+            if (!containsKey("quality")) put("quality", mappedValue)
+        }
+        return req.copy(query = nextQuery)
+    }
+
+    private fun authEnabled(): Boolean = bitchordAuthEnabledLive?.invoke() ?: bitchordAuthEnabled
+
+    private fun bitChordAuthVerified(): Boolean = bitChordAuthVerifier != null && authEnabled()
+
+    private fun authGate(req: HttpRequest): HttpResponse? {
+        if (!authEnabled()) return null
+        val verifier = bitChordAuthVerifier ?: return null
+        return verifier(req)
+    }
+
+    companion object {
+        const val DEFAULT_JOB_AWAIT_MS: Long = Handlers.DEFAULT_JOB_AWAIT_MS
     }
 }
