@@ -97,6 +97,14 @@ android {
         abortOnError = false
         checkDependencies = false
     }
+
+    applicationVariants.all {
+        outputs.all {
+            val output = this as com.android.build.gradle.internal.api.BaseVariantOutputImpl
+            val abi = output.getFilter(com.android.build.OutputFile.ABI) ?: "universal"
+            output.outputFileName = "qtide_${abi}.apk"
+        }
+    }
 }
 
 // Local, gitignored settings: Android SDK path and the Python 3.13 interpreter used by Chaquopy.
