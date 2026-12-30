@@ -163,7 +163,7 @@ class AppleClient(private val engine: AppleEngine) : ServiceBackend {
         }
         // Playback gets its own cache entry: it is the MP4/fMP4 wrapper the players can
         // seek in (Atmos stays E-AC-3 inside MP4), never the extracted native file.
-        val baseKey = AudioCache.keyFor(Service.APPLE, trackId, quality)
+        val baseKey = AudioCache.keyFor(Service.APPLE, trackId, honestQuality)
         val cacheKey = when {
             nativeFile -> baseKey + if (atmos) ":atmos" else ""
             else -> baseKey + if (atmos) ":atmos-play" else ":play"
@@ -310,7 +310,7 @@ class AppleClient(private val engine: AppleEngine) : ServiceBackend {
     companion object {
         const val SEARCH_LIMIT: Int = 20
         const val MIME_MP4: String = "audio/mp4"
-        const val PLAN: String = "Appel Music"
+        const val PLAN: String = "Apple Music"
         const val QUALITY_SUMMARY: String = QualitySummary.HI_RES_LOSSLESS_ATMOS
         const val FORMAT_ALAC: String = "alac"
         const val FORMAT_ATMOS: String = "eac3-joc"
@@ -343,7 +343,7 @@ class AppleClient(private val engine: AppleEngine) : ServiceBackend {
                     parts.joinToString(" · ")
                 }
                 "aac", "mp4a" -> "AAC"
-                else -> "Appel Music"
+                else -> "Apple Music"
             }
 
         private fun khz(rate: Int): String =
