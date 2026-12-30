@@ -53,12 +53,12 @@ def normalize_quality_key(raw: str | None, fallback: str = "lossless") -> str:
 
 
 def resolve_amazon_quality(raw: str | None, fallback: str = "HD") -> str:
-    """Maps a BitChord quality string to Qtide Amazon Music tier codes (qtide_amazon_media.py)."""
+    """Maps a BitChord quality string to Qtide Amazon Music tier codes."""
     key = normalize_quality_key(raw, fallback=fallback.lower())
     return AMAZON_QUALITY_MAP.get(key, fallback.upper())
 
 
 def resolve_apple_quality(raw: str | None, fallback: str = "lossless") -> str:
-    """Maps a BitChord quality string to Qtide Apple Music quality keys (qtide_apple.py)."""
+    """Maps a BitChord quality string to Qtide Apple Music quality keys."""
     key = normalize_quality_key(raw, fallback=fallback.lower())
     return APPLE_QUALITY_MAP.get(key, fallback.lower())
