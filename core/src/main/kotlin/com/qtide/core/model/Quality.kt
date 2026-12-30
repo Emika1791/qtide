@@ -46,8 +46,8 @@ enum class Quality(val value: String) {
                     else -> defaultFor(service)
                 }
                 Service.QOBUZ -> when (key) {
-                    "hires", "hi-res", "hi_res", "24", "24bit", "24-bit", "atmos" -> HIRES
-                    "lossless", "cd", "flac", "16", "16bit", "16-bit" -> LOSSLESS
+                    "hires", "hi-res", "hi_res", "24", "24bit", "24-bit", "atmos", "27", "7" -> HIRES
+                    "lossless", "cd", "flac", "16", "16bit", "16-bit", "6" -> LOSSLESS
                     // No lossy Qobuz tiers in v1: anything else (high/low/...) falls back to lossless.
                     else -> LOSSLESS
                 }
