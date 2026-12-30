@@ -2,14 +2,15 @@ package com.qtide.core.protocol
 
 import com.qtide.core.model.Quality
 import com.qtide.core.model.Service
+import java.util.Locale
 
 /**
- * Normalizes BitChord quality requests into Qtide's internal Quality / service tiers.
+ * Normalizes BitChord quality requests into Qtide's internal [Quality] / service tiers.
  *
  * Ceiling semantics:
- * - BitChord explicit `?quality=` / `X-BitChord-Quality` overrides Qtide settings.
- * - If absent or unrecognized, falls back to the service/settings default.
- * - Never upgrades above the requested ceiling (e.g., `lossless` stays <= LOSSLESS/HD/16-bit).
+ * - Explicit `?quality=` (from query string) overrides Qtide settings.
+ * - Absent or unrecognized values fall back to the service/settings default.
+ * - Never upgrades above the requested ceiling (e.g., `lossless` stays <= LOSSLESS / HD / 16-bit).
  */
 object BitChordQualityMapper {
 
@@ -23,20 +24,20 @@ object BitChordQualityMapper {
     }
 
     fun parseFromBitChord(raw: String?): NormalizedQuality? {
-        val value = raw?.trim()?.lowercase()?.replace('-', '_')?.replace(' ', '_')
+        val value = raw?.trim()?.lowercase(Locale.US)?.replace('-', '_')?.replace(' ', '_')
             ?: return null
         if (value.isEmpty() || value == "auto" || value == "default") return null
 
-        return when {
-            value in setOf("atmos", "dolby_atmos", "spatial_atmos", "spatial") -> NormalizedQuality.ATMOS
-            value in setOf("ra360", "360", "spatial_ra360", "sony_360") -> NormalizedQuality.RA360
-            value in setOf("max", "hires", "hi_res", "hi_res_lossless", "uhd", "master", "24bit", "flac_24") ->
+        return when (value) {
+            "atmos", "dolby_atmos", "spatial_atmos", "spatial" -> NormalizedQuality.ATMOS
+            "ra360", "360", "spatial_ra360", "sony_360" -> NormalizedQuality.RA360
+            "max", "hires", "hi_res", "hi_res_lossless", "uhd", "master", "24bit", "flac_24" ->
                 NormalizedQuality.HIRES
-            value in setOf("lossless", "cd", "hd", "flac", "16bit", "flac_16", "alac") ->
+            "lossless", "cd", "hd", "flac", "16bit", "flac_16", "alac" ->
                 NormalizedQuality.LOSSLESS
-            value in setOf("high", "sd", "aac_320", "mp3_320", "320", "normal") ->
+            "high", "sd", "aac_320", "mp3_320", "320", "normal" ->
                 NormalizedQuality.HIGH
-            value in setOf("low", "ld", "data_saver", "aac_128", "128", "96") ->
+            "low", "ld", "data_saver", "aac_128", "128", "96" ->
                 NormalizedQuality.LOW
             else -> null
         }
@@ -127,7 +128,7 @@ object BitChordQualityMapper {
         bitDepth: Int? = null,
         sampleRateHz: Int? = null,
     ): String {
-        val codec = actualCodec?.lowercase().orEmpty()
+        val codec = actualCodec?.lowercase(Locale.US).orEmpty()
         return when {
             codec.startsWith("ac-4") || codec.startsWith("ac4") -> "Dolby Atmos · AC-4"
             codec.startsWith("ec-3") || codec.startsWith("eac3") || codec == "eac3-joc" ->
@@ -138,7 +139,7 @@ object BitChordQualityMapper {
                     val khz = if (sampleRateHz % 1000 == 0) {
                         "${sampleRateHz / 1000} kHz"
                     } else {
-                        String.format(java.util.Locale.US, "%.1f kHz", sampleRateHz / 1000.0)
+                        String.format(Locale.US, "%.1f kHz", sampleRateHz / 1000.0)
                     }
                     if (bitDepth >= 24 || sampleRateHz > 48000) {
                         "Hi-Res · $bitDepth-bit / $khz"

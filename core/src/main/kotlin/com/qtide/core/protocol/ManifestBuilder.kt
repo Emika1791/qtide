@@ -10,8 +10,10 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 /**
- * Full ManifestBuilder.kt preserving Mochy, BitChord, and LastWave manifests,
- * adding explicit defaultQuality helper and quality_label formatting helper.
+ * Builds the Mochy web-module manifest, the BitChord addon manifest and the LastWave
+ * addon manifest. Mochy and BitChord option values/order are identical; labels and the
+ * BitChord-only flags differ. Mochy never sees `allowDownloads`/`checkValidLossless`/
+ * `bitchordAuth`, and those BitChord flags never leak into the LastWave manifest.
  */
 object ManifestBuilder {
     private data class OptionSpec(
@@ -97,6 +99,7 @@ object ManifestBuilder {
         }
     }
 
+    /** Cover-art CDN hosts Mochy's traffic policy must allow for each service. */
     fun artworkDomains(service: Service): List<String> = when (service) {
         Service.DEEZER -> listOf("cdn-images.dzcdn.net", "e-cdns-images.dzcdn.net")
         Service.QOBUZ -> listOf("static.qobuz.com")
