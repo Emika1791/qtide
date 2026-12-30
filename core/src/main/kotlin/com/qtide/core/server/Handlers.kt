@@ -106,16 +106,21 @@ class Handlers(
     // ---- search -------------------------------------------------------------
 
     fun search(req: HttpRequest, service: Service, lastWave: Boolean = false): HttpResponse {
-        val q = req.queryParam("q")?.trim().orEmpty()
+        val rawQ = req.queryParam("q")?.trim().orEmpty()
+        val titleHint = req.queryParam("title")?.trim()?.takeIf { it.isNotEmpty() }
+        val artistHint = req.queryParam("artist")?.trim()?.takeIf { it.isNotEmpty() }
+        val q = rawQ.ifEmpty {
+            listOfNotNull(artistHint, titleHint).joinToString(" ").trim()
+        }
         if (q.isEmpty()) return json(200, CombinedJson.searchResponse(emptyList()), NO_STORE)
         if (q.length > MAX_QUERY_LENGTH) return HttpResponse.error(400, "bad_request")
         // LastWave search sends `quality` (atmos|hi_res|lossless|high|low) and `atmos=auto|none`;
         // search results do not depend on the tier, so the shared parser covers both clients.
         val quality = Quality.parse(service, req.queryParam("quality"))
         val backend = backends(service) ?: return json(200, CombinedJson.searchResponse(emptyList()), NO_STORE)
-        // Query expansion (raw/cleaned + title/artist/base variants) runs as at most 3
-        // parallel upstream calls inside one 10 s budget; rows are merged by id/ISRC.
-        val variants = TrackMatcher.expandQueries(q)
+        // Query expansion (explicit title/artist hints + raw/cleaned + base variants) runs as
+        // at most 3 parallel upstream calls inside one 10 s budget; rows are merged by id/ISRC.
+        val variants = TrackMatcher.expandQueries(q, titleHint = titleHint, artistHint = artistHint)
             .map { ExplicitEditions.cleanQuery(it).trim() }
             .filter { it.isNotEmpty() }
             .distinctBy { it.lowercase() }
@@ -133,7 +138,13 @@ class Handlers(
         // Shared ranking: normalized title/artist similarity, album, duration hint, ISRC bonus;
         // explicit/clean twins follow the query hint or the user's explicit policy (default
         // explicit-first); clean rows are kept and only moved behind their twin.
-        val ranked = TrackMatcher.rank(tracks, q, explicitPolicy())
+        val ranked = TrackMatcher.rank(
+            tracks = tracks,
+            query = q,
+            policy = explicitPolicy(),
+            titleHint = titleHint,
+            artistHint = artistHint,
+        )
         return json(200, CombinedJson.searchResponse(ranked), NO_STORE)
     }
 
