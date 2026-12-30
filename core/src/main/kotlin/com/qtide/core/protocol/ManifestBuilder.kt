@@ -63,7 +63,7 @@ object ManifestBuilder {
             put("name", service.displayName)
             put("version", QtideVersion.MANIFEST)
             put("description", service.description)
-            put("author", "geisselgottes")
+            put("author", "geisselgottes,emika")
             put("resources", buildJsonArray {
                 add(JsonPrimitive("search"))
                 add(JsonPrimitive("stream"))
