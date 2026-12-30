@@ -253,7 +253,7 @@ class AmazonClient(
 
     companion object {
         const val SEARCH_LIMIT: Int = 20
-        const val PLAN: String = "Amazin Music"
+        const val PLAN: String = "Amazon Music"
         const val QUALITY_SUMMARY: String = QualitySummary.HI_RES_LOSSLESS_ATMOS
         const val MODE_ATMOS: String = "DOLBY_ATMOS"
         const val MODE_360RA: String = "SONY_360RA"
@@ -269,7 +269,8 @@ class AmazonClient(
 
         /** Maps Qtide's quality tier to the engine's Amazon tier name. */
         fun tierFor(quality: Quality): String = when (quality) {
-            Quality.HIRES, Quality.LOSSLESS -> "lossless"
+            Quality.HIRES -> "hires"
+            Quality.LOSSLESS -> "lossless"
             Quality.HIGH -> "high"
             Quality.LOW -> "low"
         }
