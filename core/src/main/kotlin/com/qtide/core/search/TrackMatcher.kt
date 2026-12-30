@@ -317,12 +317,29 @@ object TrackMatcher {
      * Upstream query variants: cleaned query, base title (bracket/dash tags stripped), and the
      * title/artist swap for "Artist - Song" or bracket-feat queries. Max 3, unique.
      */
-    fun expandQueries(query: String): List<String> {
+    fun expandQueries(
+        query: String,
+        titleHint: String? = null,
+        artistHint: String? = null,
+    ): List<String> {
         val parsed = parseQuery(query)
         val out = LinkedHashSet<String>()
         fun add(candidate: String) {
             val c = candidate.replace(MULTI_SPACE, " ").trim()
             if (c.isNotEmpty() && out.none { it.equals(c, ignoreCase = true) }) out += c
+        }
+        val cleanTitle = titleHint?.let { ExplicitEditions.cleanQuery(it).trim() }?.takeIf { it.isNotEmpty() }
+        val cleanArtist = artistHint?.let { ExplicitEditions.cleanQuery(it).trim() }?.takeIf { it.isNotEmpty() }
+        // Prioritize explicit BitChord title/artist hints when provided, stripping nested brackets/feat.
+        if (cleanTitle != null && cleanArtist != null) {
+            val baseTitle = stripInlineFeat(stripTagDash(BRACKET.replace(cleanTitle, " ").replace(MULTI_SPACE, " ").trim()))
+            add("$cleanArtist $cleanTitle")
+            if (baseTitle.isNotEmpty() && !baseTitle.equals(cleanTitle, ignoreCase = true)) {
+                add("$cleanArtist $baseTitle")
+                add("$baseTitle $cleanArtist")
+            }
+        } else if (cleanTitle != null) {
+            add(cleanTitle)
         }
         add(parsed.cleaned)
         // Base variant: tags in brackets, after a dash or after an inline feat credit removed.
@@ -617,9 +634,23 @@ object TrackMatcher {
         tracks: List<TrackCandidate>,
         query: String,
         policy: ExplicitPolicy = ExplicitPolicy.DEFAULT,
+        titleHint: String? = null,
+        artistHint: String? = null,
     ): List<TrackCandidate> {
         if (tracks.isEmpty()) return tracks
-        val parsed = parseQuery(query)
+        val baseParsed = parseQuery(query)
+        val effectiveArtist = artistHint?.trim()?.takeIf { it.isNotEmpty() }?.let { normalizeArtist(it) }
+            ?: baseParsed.artistHint
+        val effectiveTitleRaw = titleHint?.trim()?.takeIf { it.isNotEmpty() }
+        val parsed = if (effectiveTitleRaw != null || effectiveArtist != baseParsed.artistHint) {
+            baseParsed.copy(
+                title = if (effectiveTitleRaw != null) parseTitle(effectiveTitleRaw) else baseParsed.title,
+                titleHint = effectiveTitleRaw ?: baseParsed.titleHint,
+                artistHint = effectiveArtist,
+            )
+        } else {
+            baseParsed
+        }
         val filtered = filterWrongVariants(tracks, parsed)
         val scored = filtered.mapIndexed { index, track -> Triple(index, track, score(parsed, track)) }
         val sorted = scored.sortedWith(
