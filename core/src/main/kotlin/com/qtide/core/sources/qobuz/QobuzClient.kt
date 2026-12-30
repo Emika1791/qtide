@@ -231,12 +231,19 @@ class QobuzClient(
     companion object {
         const val SEARCH_LIMIT: Int = 20
         private val HIRES_LADDER = listOf(27, 7, 6)
+        private val LOSSLESS_LADDER = listOf(6)
+        private val HIGH_LADDER = listOf(5)
 
         /**
-         * Best-first format ladder (`27` 24-bit/192 kHz → `7` 24-bit/96 kHz → `6` CD).
-         * The caller's tier never shortens it: "lossless" is a minimum, not a ceiling.
+         * Format ladder with ceiling semantics:
+         * - [Quality.HIRES]: `27` (24-bit/192 kHz) → `7` (24-bit/96 kHz) → `6` (CD 16-bit)
+         * - [Quality.LOSSLESS]: `6` (CD 16-bit FLAC only; never upgrades to Hi-Res)
+         * - [Quality.HIGH] / [Quality.LOW]: `5` (MP3/AAC fallback)
          */
-        @Suppress("UNUSED_PARAMETER")
-        internal fun formatLadder(quality: Quality): List<Int> = HIRES_LADDER
+        internal fun formatLadder(quality: Quality): List<Int> = when (quality) {
+            Quality.HIRES -> HIRES_LADDER
+            Quality.LOSSLESS -> LOSSLESS_LADDER
+            Quality.HIGH, Quality.LOW -> HIGH_LADDER
+        }
     }
 }
