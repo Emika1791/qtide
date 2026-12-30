@@ -288,7 +288,7 @@ def select_representation(track_asin: str, representations: list[dict], quality:
 
     if rep is None:
         return None
-    return {"track_asin": track_asin, "mpd_representation": rep, "quality": _text(quality)}
+    return {"track_asin": track_asin, "mpd_representation": rep, "quality": effective_quality}
 
 
 # Native vs playback output specs. Playback keeps E-AC-3 / AC-4 / 360RA inside

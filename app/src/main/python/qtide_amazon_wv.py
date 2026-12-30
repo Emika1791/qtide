@@ -902,7 +902,7 @@ class Cdm:
         return cls(device)
 
     def open(self) -> str:
-        if len(self._sessions) > MAX_NUM_OF_SESSIONS:
+        if len(self._sessions) >= MAX_NUM_OF_SESSIONS:
             raise CdmError(f"Too many Sessions open ({MAX_NUM_OF_SESSIONS}).")
         session_id = to_hex(os.urandom(16))
         self._sessions[session_id] = {
