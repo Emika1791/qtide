@@ -1,4 +1,4 @@
-"""Helper module for normalizing BitChord quality parameters inside Qtide Python bridges."""
+"""Helper module for normalizing BitChord quality requests inside Qtide Python bridges."""
 
 from __future__ import annotations
 
@@ -8,11 +8,11 @@ AMAZON_QUALITY_MAP = {
     "dolby_atmos": "SPATIAL_ATMOS",
     "spatial_ra360": "SPATIAL_RA360",
     "ra360": "SPATIAL_RA360",
-    "hires": "UHD",
-    "hi_res": "UHD",
-    "hi_res_lossless": "UHD",
-    "max": "UHD",
-    "uhd": "UHD",
+    "hires": "HD",
+    "hi_res": "HD",
+    "hi_res_lossless": "HD",
+    "uhd": "HD",
+    "max": "HD",
     "lossless": "HD",
     "cd": "HD",
     "flac": "HD",
@@ -25,12 +25,15 @@ AMAZON_QUALITY_MAP = {
 
 APPLE_QUALITY_MAP = {
     "spatial_atmos": "hires",
+    "atmos": "hires",
+    "dolby_atmos": "hires",
     "spatial_ra360": "hires",
+    "ra360": "hires",
     "hires": "hires",
     "hi_res": "hires",
     "hi_res_lossless": "hires",
-    "max": "hires",
     "uhd": "hires",
+    "max": "hires",
     "lossless": "lossless",
     "cd": "lossless",
     "flac": "lossless",
@@ -43,7 +46,6 @@ APPLE_QUALITY_MAP = {
 
 
 def normalize_quality_key(raw: str | None, fallback: str = "lossless") -> str:
-    """Normalizes an incoming BitChord quality string or returns the fallback key."""
     if raw is None:
         return fallback
     cleaned = raw.strip().lower().replace("-", "_").replace(" ", "_")
@@ -53,12 +55,10 @@ def normalize_quality_key(raw: str | None, fallback: str = "lossless") -> str:
 
 
 def resolve_amazon_quality(raw: str | None, fallback: str = "HD") -> str:
-    """Maps a BitChord quality string to Qtide Amazon Music tier codes."""
     key = normalize_quality_key(raw, fallback=fallback.lower())
     return AMAZON_QUALITY_MAP.get(key, fallback.upper())
 
 
 def resolve_apple_quality(raw: str | None, fallback: str = "lossless") -> str:
-    """Maps a BitChord quality string to Qtide Apple Music quality keys."""
     key = normalize_quality_key(raw, fallback=fallback.lower())
     return APPLE_QUALITY_MAP.get(key, fallback.lower())
