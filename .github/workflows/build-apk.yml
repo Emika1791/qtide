@@ -33,5 +33,5 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: qtide-1-7-4.apk
+          name: qtide-1-7-5.apk
           path: app/build/outputs/apk/debug/*.apk
