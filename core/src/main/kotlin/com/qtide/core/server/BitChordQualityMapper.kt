@@ -1,4 +1,4 @@
-package app.qtide.bitchord
+package com.qtide.app.bitchord
 
 /**
  * Maps BitChord quality query parameters / headers into Qtide's internal
