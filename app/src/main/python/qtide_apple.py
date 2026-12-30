@@ -734,7 +734,10 @@ def download(state_dir: str, track_id: str, quality: str, atmos: bool, out_path:
         tier = resolve_requested_quality(quality, fallback="hires")
         if tier == "hires" and bool(atmos):
             primary, priority = "atmos", ("alac", "aac")
-        elif tier in ("hires", "lossless"):
+        elif tier == "hires":
+            primary, priority = "alac", ("aac",)
+        elif tier == "lossless":
+            # Ceiling semantics: keep ALAC without forcing Atmos on Lossless requests.
             primary, priority = "alac", ("aac",)
         else:
             primary, priority = "aac", ("alac",)
