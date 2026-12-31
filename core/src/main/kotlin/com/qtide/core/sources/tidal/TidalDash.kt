@@ -5,6 +5,7 @@ import org.w3c.dom.Node
 import org.xml.sax.InputSource
 import java.io.StringReader
 import java.net.URI
+import javax.xml.parsers.DocumentBuilder
 import javax.xml.parsers.DocumentBuilderFactory
 
 /**
@@ -48,6 +49,25 @@ object TidalDash {
     private val BASE_URL = Regex("<((?:[A-Za-z0-9_.-]+:)?BaseURL)>([^<]+)</\\1>")
     private val SEGMENT_TIMELINE = Regex("<S d=\"\\d+\"(?: r=\"(\\d+)\")?")
     private val FLAC_REP_ID = Regex("FLAC(?:_[A-Z0-9]+)*,(\\d+),(\\d{1,2})", RegexOption.IGNORE_CASE)
+
+    /** Thread-local secure DocumentBuilder to avoid recreating factories on every manifest parse. */
+    private val BUILDER_LOCAL: ThreadLocal<DocumentBuilder> = ThreadLocal.withInitial {
+        val factory = DocumentBuilderFactory.newInstance()
+        factory.isNamespaceAware = false
+        factory.isValidating = false
+        trySetFeature(factory, "http://apache.org/xml/features/disallow-doctype-decl", true)
+        trySetFeature(factory, "http://xml.org/sax/features/external-general-entities", false)
+        trySetFeature(factory, "http://xml.org/sax/features/external-parameter-entities", false)
+        trySetFeature(factory, "http://apache.org/xml/features/nonvalidating/load-external-dtd", false)
+        try {
+            factory.isXIncludeAware = false
+            factory.isExpandEntityReferences = false
+        } catch (_: Exception) {
+        }
+        factory.newDocumentBuilder().apply {
+            setEntityResolver { _, _ -> InputSource(StringReader("")) }
+        }
+    }
 
     /** First `audioSamplingRate="NNNNN"` (Hz) in the manifest, or null when absent/invalid. */
     fun sampleRate(xml: String): Int? =
@@ -240,22 +260,12 @@ object TidalDash {
     }
 
     private fun parseSecurely(xml: String) = try {
-        val factory = DocumentBuilderFactory.newInstance()
-        factory.isNamespaceAware = false
-        factory.isValidating = false
-        trySetFeature(factory, "http://apache.org/xml/features/disallow-doctype-decl", true)
-        trySetFeature(factory, "http://xml.org/sax/features/external-general-entities", false)
-        trySetFeature(factory, "http://xml.org/sax/features/external-parameter-entities", false)
-        trySetFeature(factory, "http://apache.org/xml/features/nonvalidating/load-external-dtd", false)
-        try {
-            factory.isXIncludeAware = false
-            factory.isExpandEntityReferences = false
-        } catch (_: Exception) {
-        }
-        val builder = factory.newDocumentBuilder()
+        val builder = BUILDER_LOCAL.get()
+        builder.reset()
         builder.setEntityResolver { _, _ -> InputSource(StringReader("")) }
         builder.parse(InputSource(StringReader(xml)))
     } catch (_: Exception) {
+        BUILDER_LOCAL.remove()
         null
     }
 
