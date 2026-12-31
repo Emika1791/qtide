@@ -53,7 +53,6 @@ class Handlers(
     private val fillLogger: ((String) -> Unit)? = null,
     /** Session stats: the real delivered stream of every `/stream` is recorded here. */
     private val stats: ServerStats? = null,
-    private val tidalQualityFirst: () -> Boolean = { false },
 ) {
     /**
      * Port advertised in absolute media URLs. Starts at the configured port and is updated by
@@ -113,8 +112,16 @@ class Handlers(
         if (q.length > MAX_QUERY_LENGTH) return HttpResponse.error(400, "bad_request")
         val qualityRaw = req.queryParam("quality")
         val quality = Quality.parse(service, qualityRaw)
-        val preferHiRes = service == Service.TIDAL && quality == Quality.HIRES &&
-            !qualityRaw.equals("atmos", ignoreCase = true) && tidalQualityFirst()
+        val atmosRaw = req.queryParam("atmos")
+        val autoAtmos = if (lastWave) {
+            lastWaveWantsAtmos(qualityRaw, atmosRaw)
+        } else {
+            wantsAtmos(atmosRaw) || autoAtmosWanted(service, quality, atmosRaw)
+        }
+        // Tydal's top tier searches with Atmos priority: each stereo row that has a Dolby Atmos
+        // twin is replaced by that twin (Atmos → Hi-Res → Lossless without any setting). An
+        // explicit atmos=off/none keeps the stereo catalogue order.
+        val promoteAtmos = service == Service.TIDAL && quality == Quality.HIRES && autoAtmos
         val backend = backends(service) ?: return json(200, CombinedJson.searchResponse(emptyList()), NO_STORE)
         // Query expansion (raw/cleaned + title/artist/base variants) runs as at most 3
         // parallel upstream calls inside one 10 s budget; rows are merged by id/ISRC.
@@ -124,7 +131,9 @@ class Handlers(
             .distinctBy { it.lowercase() }
             .take(TrackMatcher.MAX_EXPANDED_QUERIES)
         val tracks = try {
-            searchVariants(backend, q, variants, quality, keepEditions = preferHiRes)
+            // Keep stereo/Atmos editions apart when promoting, even if they share an ISRC;
+            // duplicate editions are collapsed after the promotion instead.
+            searchVariants(backend, q, variants, quality, keepEditions = promoteAtmos)
         } catch (e: ServiceException) {
             if (e.code == "signed_out") return json(200, CombinedJson.searchResponse(emptyList()), NO_STORE)
             return serviceError(e)
@@ -137,7 +146,11 @@ class Handlers(
         // explicit/clean twins follow the query hint or the user's explicit policy (default
         // explicit-first); clean rows are kept and only moved behind their twin.
         val ranked = TrackMatcher.rank(tracks, q, explicitPolicy())
-        val results = if (preferHiRes) TrackMatcher.preferTidalHiRes(ranked) else ranked
+        val results = if (promoteAtmos) {
+            TrackMatcher.merge(TrackMatcher.preferTidalAtmos(ranked))
+        } else {
+            ranked
+        }
         return json(200, CombinedJson.searchResponse(results), NO_STORE)
     }
 
@@ -185,10 +198,11 @@ class Handlers(
         val base = requestBase(req)
         val qualityRaw = req.queryParam("quality")
         val quality = Quality.parse(service, qualityRaw)
+        val atmosRaw = req.queryParam("atmos")
         val atmosWanted = if (lastWave) {
-            lastWaveWantsAtmos(qualityRaw, req.queryParam("atmos"))
+            lastWaveWantsAtmos(qualityRaw, atmosRaw)
         } else {
-            wantsAtmos(req.queryParam("atmos"))
+            wantsAtmos(atmosRaw) || autoAtmosWanted(service, quality, atmosRaw)
         }
         val nativeFile = requestsNativeFile(req)
         val backend = backends(service) ?: return HttpResponse.error(404, "not_found")
@@ -624,12 +638,23 @@ class Handlers(
             Thread(runnable, "qtide-search").apply { isDaemon = true }
         }
 
-        /** `atmos=auto` / `on` / `1` / `true` ask for Atmos when the track has it; off/absent do not. */
+        /** `atmos=auto` / `on` / `1` / `true` ask for Atmos when the track has it. */
         private val ATMOS_ON = setOf("auto", "on", "1", "true", "yes", "dolby", "atmos", "eac3-joc", "dolby_atmos")
 
         internal fun wantsAtmos(raw: String?): Boolean {
             val key = raw?.trim()?.lowercase() ?: return false
             return key in ATMOS_ON
+        }
+
+        /**
+         * Tydal's top tier follows the same priority as Apple Music automatically: Dolby Atmos
+         * first, then Hi-Res, then Lossless. An absent `atmos` parameter still upgrades, while
+         * an explicit refusal (`atmos=off` / `none` / `false` / …) keeps the stereo ladder.
+         */
+        internal fun autoAtmosWanted(service: Service, quality: Quality, atmosRaw: String?): Boolean {
+            if (service != Service.TIDAL || quality != Quality.HIRES) return false
+            val raw = atmosRaw?.trim().orEmpty()
+            return raw.isEmpty() || wantsAtmos(raw)
         }
 
         /**

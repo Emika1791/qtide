@@ -713,13 +713,6 @@
 
     <string name="settings_explicit_policy">Explicit / clean sürümler</string>
     <string name="settings_explicit_policy_note">Arama sonuçlarında iki sürüm de kalır; tercih edilen önce listelenir.</string>
-    <string name="settings_tidal_playback">Tydal oynatma</string>
-    <string name="settings_tidal_atmos_only">Yalnızca Dolby Atmos</string>
-    <string name="settings_tidal_atmos_only_note">Dolby Atmos akışı olmayan parçalar stereo olarak çalınmaz.</string>
-    <string name="settings_tidal_search_order">Tydal arama sırası</string>
-    <string name="settings_tidal_first_result">İlk sonuç</string>
-    <string name="settings_tidal_quality_first">Kalite öncelikli</string>
-    <string name="settings_tidal_search_order_note">Kalite öncelikli mod, Hi-Res aramalarında aynı kaydın Hi-Res sürümünü öne alır.</string>
     <string name="settings_explicit_first">Explicit önce</string>
     <string name="settings_explicit_clean_first">Clean önce</string>
     <string name="settings_explicit_any">Fark etmez</string>

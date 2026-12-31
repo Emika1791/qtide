@@ -3,12 +3,10 @@ package com.qtide.core.sources.tidal
 import com.qtide.core.model.Quality
 import com.qtide.core.model.ResolvedStream
 import com.qtide.core.model.SecretSource
-import com.qtide.core.model.ServiceException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
-import org.junit.Assert.assertThrows
 import org.junit.Test
 
 /** OpenAPI `trackManifests`: Dolby Atmos (EAC3_JOC) and the Hi-Res FLAC fallback. */
@@ -34,7 +32,11 @@ class TidalAtmosTest {
 
     private val atmosTrackJson = """{"id":123,"audioModes":["DOLBY_ATMOS"],"audioQuality":"LOW"}"""
 
-    private val hiresTrackJson = """{"id":123,"audioModes":["HIRES_LOSSLESS","LOSSLESS","STEREO"],"audioQuality":"HI_RES_LOSSLESS"}"""
+    private val hiresTrackJson = """{"id":123,"audioModes":["DOLBY_ATMOS","HIRES_LOSSLESS","LOSSLESS","STEREO"],"audioQuality":"HI_RES_LOSSLESS"}"""
+
+    private val hiresDashXml = """<MPD><Period><AdaptationSet><Representation id="a" audioSamplingRate="96000">""" +
+        """<BaseURL>https://cdn.tidal.example/hires/</BaseURL>""" +
+        """<SegmentTemplate initialization="init.mp4" media="seg-${'$'}Number$.m4s" /></Representation></AdaptationSet></Period></MPD>"""
 
     private fun openApiRequests(http: FakeTidalHttp) =
         http.requests.filter { it.url.startsWith("https://openapi.tidal.com/v2/trackManifests/") }
@@ -145,28 +147,46 @@ class TidalAtmosTest {
     }
 
     @Test
-    fun atmosOnlyRequiresAtmosAndDistinguishesTransientFailure() {
+    fun atmosAttemptFallsBackToHiResWhenAtmosIsUnavailable() {
         val http = FakeTidalHttp()
         enqueueSession(http)
-        http.enqueueJson(200, atmosTrackJson)
+        http.enqueueJson(200, hiresTrackJson)
         http.enqueue(503, "unavailable")
-        http.enqueueJson(200, atmosTrackJson)
-        http.enqueueJson(200, openApiManifestJson(atmosXml))
-        http.enqueueJson(200, atmosTrackJson)
-        http.enqueueJson(403, """{"errors":[{"code":"CLIENT_NOT_ENTITLED"}]}""")
-        val tidal = TidalClient(secrets, http, atmosOnly = { true })
+        http.enqueueJson(200, playbackDashJson(hiresDashXml))
 
-        val failure = assertThrows(ServiceException::class.java) {
-            tidal.resolveStream("123", Quality.HIRES)
-        }
-        assertEquals("upstream_error", failure.code)
-        val atmos = tidal.resolveStream("123", Quality.HIRES) as ResolvedStream.Cached
-        assertEquals(true, atmos.meta.atmos)
-        val unavailable = assertThrows(ServiceException::class.java) {
-            tidal.resolveStream("124", Quality.HIRES)
-        }
-        assertEquals("atmos_unavailable", unavailable.code)
-        assertFalse(http.requests.any { it.url.contains("playbackinfopostpaywall") })
+        val resolved = client(http).resolveStream("123", Quality.HIRES, atmosWanted = true) as ResolvedStream.Cached
+        assertEquals("flac", resolved.meta.codec)
+        assertEquals(96000, resolved.meta.sampleRate)
+        assertEquals("HI_RES_LOSSLESS", resolved.meta.audioQuality)
+        assertEquals(false, resolved.meta.atmos)
+        assertEquals("STEREO", resolved.meta.audioMode)
+        assertEquals(1, openApiRequests(http).size)
+    }
+
+    @Test
+    fun atmosAttemptFallsBackToLosslessWhenHiResIsUnavailable() {
+        val http = FakeTidalHttp()
+        enqueueSession(http)
+        http.enqueueJson(200, """{"id":123,"audioModes":["LOSSLESS","STEREO"],"audioQuality":"LOSSLESS"}""")
+        http.enqueue(503, "unavailable")
+        http.enqueue(404, """{"error":"notFound"}""")
+        http.enqueueJson(
+            200,
+            playbackBtsJson("https://cdn.tidal.example/cd/track.flac", codecs = "flac", audioQuality = "LOSSLESS"),
+        )
+        http.enqueue(503, "unavailable")
+
+        val resolved = client(http).resolveStream("123", Quality.HIRES, atmosWanted = true) as ResolvedStream.Proxy
+        assertEquals("flac", resolved.meta.codec)
+        assertEquals(44100, resolved.meta.sampleRate)
+        assertEquals(16, resolved.meta.bitDepth)
+        assertEquals("LOSSLESS", resolved.meta.audioQuality)
+        assertEquals(false, resolved.meta.atmos)
+        assertEquals("STEREO", resolved.meta.audioMode)
+        val play = http.requests.filter { it.url.contains("playbackinfopostpaywall") }
+        assertEquals(listOf("HI_RES_LOSSLESS", "LOSSLESS"), play.map { url ->
+            Regex("audioquality=([A-Z_]+)").find(url.url)!!.groupValues[1]
+        })
     }
 
     @Test
@@ -225,6 +245,92 @@ class TidalAtmosTest {
         assertEquals("STEREO", resolved.meta.audioMode)
         assertEquals(1, openApiRequests(http).size)
         assertTrue(http.requests.any { it.url.contains("playbackinfopostpaywall") && it.url.contains("audioquality=HIGH") })
+    }
+
+    // Tidal keeps the Dolby Atmos mix as a separate catalogue entry: stereo 100, Atmos twin 200
+    // (different track ID and ISRC, same recording, same album, duration within a second).
+    private val stereoBlindingLights =
+        """{"id":100,"title":"Blinding Lights","version":"","duration":200,"explicit":false,"isrc":"USUG11904206",""" +
+            """"audioModes":["STEREO"],"audioQuality":"HI_RES_LOSSLESS","artists":[{"name":"The Weeknd"}],"album":{"title":"After Hours"}}"""
+
+    private val atmosTwinJson =
+        """{"id":200,"title":"Blinding Lights","duration":200,"explicit":false,"isrc":"USUG11904251",""" +
+            """"audioModes":["DOLBY_ATMOS"],"audioQuality":"LOW","artists":[{"name":"The Weeknd"}],"album":{"title":"After Hours"}}"""
+
+    private val twinSearchJson = """{"items":[$stereoBlindingLights,$atmosTwinJson]}"""
+
+    private fun openApiTrackIds(http: FakeTidalHttp) = openApiRequests(http).map { request ->
+        Regex("/trackManifests/(\\d+)").find(request.url)!!.groupValues[1]
+    }
+
+    @Test
+    fun stereoIdUpgradesToAtmosTwinViaSearchWhenAtmosIsWanted() {
+        val http = FakeTidalHttp()
+        enqueueSession(http)
+        http.enqueueJson(200, stereoBlindingLights)
+        http.enqueue(403, """{"errors":[{"code":"CLIENT_NOT_ENTITLED"}]}""")
+        http.enqueueJson(200, twinSearchJson)
+        http.enqueueJson(200, openApiManifestJson(atmosXml))
+
+        val resolved = client(http).resolveStream("100", Quality.HIRES, atmosWanted = true) as ResolvedStream.Cached
+        assertEquals("eac3", resolved.meta.codec)
+        assertEquals("eac3-joc", resolved.meta.format)
+        assertEquals(true, resolved.meta.atmos)
+        assertEquals(48000, resolved.meta.sampleRate)
+        assertTrue(resolved.cacheKey.endsWith("-dash-mp4-eac3-atmos"))
+        assertEquals(listOf("100", "200"), openApiTrackIds(http))
+        val search = http.requests.filter { it.url.contains("/v1/search/tracks") }
+        assertEquals(1, search.size)
+        assertTrue(search.single().url.contains("query=Blinding%20Lights%20The%20Weeknd"))
+        assertEquals(0, http.requests.count { it.url.contains("playbackinfopostpaywall") })
+    }
+
+    @Test
+    fun searchLearnsTwinPairSoStreamingTheStereoIdStillGetsAtmos() {
+        val http = FakeTidalHttp()
+        enqueueSession(http)
+        http.enqueueJson(200, twinSearchJson)
+        val tidal = client(http)
+        val found = tidal.search("The Weeknd Blinding Lights", Quality.HIRES)
+        assertEquals(listOf("100", "200"), found.map { it.id })
+
+        http.enqueueJson(200, stereoBlindingLights)
+        http.enqueue(403, """{"errors":[{"code":"CLIENT_NOT_ENTITLED"}]}""")
+        http.enqueueJson(200, openApiManifestJson(atmosXml))
+
+        val resolved = tidal.resolveStream("100", Quality.HIRES, atmosWanted = true) as ResolvedStream.Cached
+        assertEquals(true, resolved.meta.atmos)
+        assertEquals("eac3", resolved.meta.codec)
+        // The pair learned from search avoids a second search during streaming.
+        assertEquals(1, http.requests.count { it.url.contains("/v1/search/tracks") })
+        assertEquals(listOf("100", "200"), openApiTrackIds(http))
+    }
+
+    @Test
+    fun twinRefusalFallsBackToHiResAndRemembersNoAtmosForTheStereoId() {
+        val http = FakeTidalHttp()
+        enqueueSession(http)
+        http.enqueueJson(200, stereoBlindingLights)
+        http.enqueue(403, """{"errors":[{"code":"CLIENT_NOT_ENTITLED"}]}""")
+        http.enqueueJson(200, twinSearchJson)
+        http.enqueue(403, """{"errors":[{"code":"CLIENT_NOT_ENTITLED"}]}""")
+        http.enqueueJson(200, playbackDashJson(hiresDashXml))
+
+        val tidal = client(http)
+        val resolved = tidal.resolveStream("100", Quality.HIRES, atmosWanted = true) as ResolvedStream.Cached
+        assertEquals("flac", resolved.meta.codec)
+        assertEquals(96000, resolved.meta.sampleRate)
+        assertEquals("HI_RES_LOSSLESS", resolved.meta.audioQuality)
+        assertEquals(false, resolved.meta.atmos)
+        assertEquals(listOf("100", "200"), openApiTrackIds(http))
+
+        // The stereo ID is remembered as having no Atmos: a replay goes straight to the stereo ladder.
+        http.enqueueJson(200, stereoBlindingLights)
+        http.enqueueJson(200, playbackDashJson(hiresDashXml))
+        val replay = tidal.resolveStream("100", Quality.HIRES, atmosWanted = true) as ResolvedStream.Cached
+        assertEquals(false, replay.meta.atmos)
+        assertEquals(listOf("100", "200"), openApiTrackIds(http))
+        assertEquals(1, http.requests.count { it.url.contains("/v1/search/tracks") })
     }
 
     @Test

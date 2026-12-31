@@ -163,7 +163,6 @@ class LocalServerService : Service() {
                     container.secretSource,
                     appleEngine = container.appleEngine,
                     amazonEngine = container.amazonEngine,
-                    tidalAtmosOnly = { container.settings.tidalAtmosOnly },
                 ),
             ),
             cache = cache,
@@ -193,7 +192,6 @@ class LocalServerService : Service() {
             bindHost = if (lanSharing) LAN_BIND_HOST else LOOPBACK_BIND_HOST,
             fillLogger = { line -> container.log.info("fill", line) },
             language = { container.settings.language },
-            tidalQualityFirst = { container.settings.tidalQualityFirst && !container.settings.tidalAtmosOnly },
         )
         try {
             container.serverStats.onServerStarted()

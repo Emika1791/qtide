@@ -352,10 +352,24 @@ class MediaRouteTest {
 
             assertEquals(200, h.get("/$pathKey/bc/tidal/stream/at1?quality=hires&atmos=off").status)
             assertEquals(200, h.get("/$pathKey/bc/tidal/stream/at1?quality=hires").status)
-            assertEquals(listOf(true, false, false), backend.hints)
+            // Tydal's top tier tries Atmos automatically without any hint (Atmos → Hi-Res → Lossless);
+            // an explicit atmos=off keeps the stereo ladder.
+            assertEquals(listOf(true, false, true), backend.hints)
         } finally {
             h.close()
         }
+    }
+
+    @Test
+    fun tydalAutoAtmosPrefersAtmosOnTopTierWithoutHint() {
+        assertTrue(Handlers.autoAtmosWanted(Service.TIDAL, Quality.HIRES, null))
+        assertTrue(Handlers.autoAtmosWanted(Service.TIDAL, Quality.HIRES, " "))
+        assertTrue(Handlers.autoAtmosWanted(Service.TIDAL, Quality.HIRES, "auto"))
+        assertFalse(Handlers.autoAtmosWanted(Service.TIDAL, Quality.HIRES, "off"))
+        assertFalse(Handlers.autoAtmosWanted(Service.TIDAL, Quality.HIRES, "none"))
+        assertFalse(Handlers.autoAtmosWanted(Service.TIDAL, Quality.LOSSLESS, null))
+        assertFalse(Handlers.autoAtmosWanted(Service.TIDAL, Quality.HIGH, null))
+        assertFalse(Handlers.autoAtmosWanted(Service.APPLE, Quality.HIRES, null))
     }
 
     @Test
@@ -371,6 +385,51 @@ class MediaRouteTest {
         assertFalse(Handlers.wantsAtmos("false"))
         assertFalse(Handlers.wantsAtmos("0"))
         assertFalse(Handlers.wantsAtmos("never"))
+    }
+
+    private class TidalSearchBackend : ServiceBackend {
+        override val service = Service.TIDAL
+        override fun search(query: String, quality: Quality): List<TrackCandidate> = listOf(
+            TrackCandidate(
+                id = "stereo1", title = "Blinding Lights", artist = "The Weeknd", album = "After Hours",
+                durationSec = 200.0, isrc = "USUG11904206", format = "flac", audioQuality = "LOSSLESS",
+                audioMode = "STEREO", audioModes = listOf("STEREO"), explicit = false,
+            ),
+            TrackCandidate(
+                id = "atmos1", title = "Blinding Lights", artist = "The Weeknd", album = "After Hours",
+                durationSec = 200.0, isrc = "USUG11904251", format = "eac3-joc", audioQuality = "DOLBY_ATMOS",
+                audioMode = "DOLBY_ATMOS", audioModes = listOf("DOLBY_ATMOS"), explicit = false, atmos = true,
+            ),
+            TrackCandidate(
+                id = "stereo2", title = "Starboy", artist = "The Weeknd", album = "Starboy",
+                durationSec = 230.0, isrc = "USUG11600996", format = "flac", audioQuality = "HI_RES_LOSSLESS",
+                audioMode = "STEREO", audioModes = listOf("STEREO"), explicit = false,
+            ),
+        )
+        override fun resolveStream(trackId: String, quality: Quality): ResolvedStream? = null
+    }
+
+    @Test
+    fun tydalSearchUpgradesToAtmosTwinAutomaticallyUnlessAtmosIsOff() {
+        val h = Harness(mapOf(Service.TIDAL to TidalSearchBackend()), jobAwaitMs = 100)
+        try {
+            val auto = json(h.get("/$pathKey/bc/tidal/search?q=The+Weeknd+Blinding+Lights&quality=hires"))
+            val autoTracks = auto["tracks"]!!.jsonArray
+            // The Atmos edition takes the stereo row's slot and the rest keeps catalogue order.
+            assertEquals(listOf("atmos1", "stereo2"), autoTracks.map { it.jsonObject["id"]!!.jsonPrimitive.content })
+            assertEquals("DOLBY_ATMOS", autoTracks[0].jsonObject["audioQuality"]!!.jsonPrimitive.content)
+
+            val off = json(h.get("/$pathKey/bc/tidal/search?q=The+Weeknd+Blinding+Lights&quality=hires&atmos=off"))
+            assertEquals(
+                listOf("stereo1", "atmos1", "stereo2"),
+                off["tracks"]!!.jsonArray.map { it.jsonObject["id"]!!.jsonPrimitive.content },
+            )
+
+            val lossless = json(h.get("/$pathKey/bc/tidal/search?q=The+Weeknd+Blinding+Lights&quality=lossless"))
+            assertEquals("stereo1", lossless["tracks"]!!.jsonArray.first().jsonObject["id"]!!.jsonPrimitive.content)
+        } finally {
+            h.close()
+        }
     }
 
     private class ProxyBackend(private val baseUrl: String) : ServiceBackend {

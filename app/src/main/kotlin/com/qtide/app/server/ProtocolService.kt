@@ -47,7 +47,6 @@ class ProtocolService(
     private val language: () -> String = { "en" },
     /** Consecutive ports above [port] to try when the configured port is taken (0 = strict). */
     private val fallbackAttempts: Int = DEFAULT_FALLBACK_ATTEMPTS,
-    tidalQualityFirst: () -> Boolean = { false },
 ) {
     private val addonAuth = BitChordAddonAuth(httpClient)
 
@@ -65,7 +64,6 @@ class ProtocolService(
         fillLogger = fillLogger,
         language = language,
         stats = stats,
-        tidalQualityFirst = tidalQualityFirst,
     )
 
     @Volatile

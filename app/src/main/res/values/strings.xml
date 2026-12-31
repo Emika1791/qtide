@@ -713,13 +713,6 @@
 
     <string name="settings_explicit_policy">Explicit / clean versions</string>
     <string name="settings_explicit_policy_note">Search results keep both editions; the preferred one is listed first.</string>
-    <string name="settings_tidal_playback">Tydal playback</string>
-    <string name="settings_tidal_atmos_only">Dolby Atmos only</string>
-    <string name="settings_tidal_atmos_only_note">Tracks without a Dolby Atmos stream do not fall back to stereo.</string>
-    <string name="settings_tidal_search_order">Tydal search order</string>
-    <string name="settings_tidal_first_result">First result</string>
-    <string name="settings_tidal_quality_first">Quality first</string>
-    <string name="settings_tidal_search_order_note">For Hi-Res searches, Quality first prefers the Hi-Res edition of the same recording.</string>
     <string name="settings_explicit_first">Explicit first</string>
     <string name="settings_explicit_clean_first">Clean first</string>
     <string name="settings_explicit_any">No preference</string>

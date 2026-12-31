@@ -3,6 +3,40 @@
 All notable changes are listed in this file. The version number is kept in sync between
 `app/build.gradle.kts` (`versionName`) and `core/.../util/Version.kt` (`QtideVersion.MANIFEST`).
 
+## 1.7.3 - 31.12.2026 (pre-release)
+
+Version `1.7.3` / `versionCode 29` (`app/build.gradle.kts`, `QtideVersion.MANIFEST`,
+`HttpClient.USER_AGENT`).
+
+- **Tydal automatic fallback priority:** Tydal's top tier now resolves **Dolby Atmos → Hi-Res →
+  Lossless (→ AAC)** by itself, without the "Dolby Atmos Only" switch. Every Hi-Res Tydal stream
+  asks OpenAPI `trackManifests` for `EAC3_JOC` first and falls back down the stereo ladder when
+  the track has no immersive mix, so songs with an Atmos version upgrade automatically and the
+  rest still get their highest available quality. An explicit `atmos=off`/`none` hint keeps the
+  stereo ladder.
+- **Tydal Atmos twin lookup:** Tidal lists Dolby Atmos as a separate catalogue entry (own track
+  ID, often a different ISRC and album edition), so a stereo ID never carries an `EAC3_JOC`
+  manifest. Qtide now pairs stereo and Atmos rows (`TrackMatcher.preferTidalAtmos`,
+  `tidalAtmosTwin`, `tidalAtmosTwinMap`): Tydal search on the Hi-Res tier replaces each stereo
+  row with its Atmos twin in the same relevance slot (stereo-only rows stay put; extra Atmos
+  editions of the same recording are collapsed), and search results teach `TidalClient` the
+  stereo → Atmos ID map. Stream-time requests for a stereo ID without an Atmos manifest fall
+  back to `/v1/search/tracks` (title + primary artist, ±6 s duration, same explicit flag;
+  remix/live/featured versions keep their tags and stay apart) and try `EAC3_JOC` on the twin.
+  Transient errors are not cached as "no Atmos"; twin lookup is best-effort and the stereo
+  ladder still answers when no twin exists.
+- **Tydal search parser:** the Tidal `version` field (e.g. "Remix") is appended to the title so
+  versions remain distinct in ranking and twin matching.
+- **Settings:** the "Tydal playback" section (Dolby Atmos only switch and Tydal search order
+  selector) was removed from Settings → General; the `tidalAtmosOnly` / `tidalQualityFirst`
+  preference plumbing was removed as well.
+- **Tests:** new `TrackMatcherTest` twin/promotion cases, `MediaRouteTest`
+  `tydalSearchUpgradesToAtmosTwinAutomaticallyUnlessAtmosIsOff`, `TidalAtmosTest` twin lookup and
+  stereo-ID replay cases, and an opt-in `TidalLiveTest` (`-Dqtide.live=1` +
+  `QTIDE_TIDAL_REFRESH_TOKEN`) that verified search promotion, twin resolution from both IDs and
+  a full >1 MB seekable fMP4 download (`ftyp`/`moov`/`dec3`/`sidx`/`moof`/`mdat`) against a real
+  Tidal account.
+
 ## 1.7.2 - 31.12.2026 (pre-release)
 
 Version `1.7.2` / `versionCode 28` (`app/build.gradle.kts`, `QtideVersion.MANIFEST`,

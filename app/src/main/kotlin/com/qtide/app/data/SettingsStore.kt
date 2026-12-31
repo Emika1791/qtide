@@ -171,14 +171,6 @@ class SettingsStore(context: Context) {
         get() = ExplicitPolicy.fromKey(prefs.getString(KEY_EXPLICIT_POLICY, null)).key
         set(value) = edited { it.putString(KEY_EXPLICIT_POLICY, ExplicitPolicy.fromKey(value).key) }
 
-    var tidalAtmosOnly: Boolean
-        get() = prefs.getBoolean(KEY_TIDAL_ATMOS_ONLY, false)
-        set(value) = edited { it.putBoolean(KEY_TIDAL_ATMOS_ONLY, value) }
-
-    var tidalQualityFirst: Boolean
-        get() = prefs.getBoolean(KEY_TIDAL_QUALITY_FIRST, false)
-        set(value) = edited { it.putBoolean(KEY_TIDAL_QUALITY_FIRST, value) }
-
     /**
      * LAN sharing (plan 1.4.3, default off): when on, the server binds `0.0.0.0` and accepts
      * the device's LAN IP in the Host header; toggling restarts the server service.
@@ -333,8 +325,6 @@ class SettingsStore(context: Context) {
         private const val KEY_UPDATE_LAST_CHECK = "update_last_check"
         private const val KEY_UPDATE_DISMISSED = "update_dismissed_version"
         private const val KEY_EXPLICIT_POLICY = "explicit_policy"
-        private const val KEY_TIDAL_ATMOS_ONLY = "tidal_atmos_only"
-        private const val KEY_TIDAL_QUALITY_FIRST = "tidal_quality_first"
         private const val KEY_LAN_SHARING = "lan_sharing_enabled"
         private const val KEY_IDLE_AUTO_STOP_MINUTES = "idle_auto_stop_minutes"
         const val THEME_SYSTEM = "system"

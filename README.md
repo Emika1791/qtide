@@ -257,6 +257,14 @@ MIME type, extension and metadata, never as a fake FLAC. Qtide also never advert
 service does not have — Deeza and Amazin Music offer no Hi-Res option (Deeza's top rung is
 FLAC 16-bit/44.1 kHz; its API has no Hi-Res).
 
+On Tydal's Hi-Res tier the priority is automatic: **Dolby Atmos → Hi-Res → Lossless → AAC**.
+Tidal lists the Atmos mix as its own catalogue entry (separate track ID, often a different ISRC
+and album edition), so Qtide pairs stereo rows with their Atmos twins (same Atmos-neutral title,
+primary artist, duration within 6 s and explicit flag), promotes the twin into the stereo row's
+search slot and remembers the stereo ID → Atmos ID map; stream requests for a stereo ID with no
+Atmos manifest look the twin up by title + artist and resolve `EAC3_JOC` from the twin, falling
+back down the stereo ladder when none exists. An explicit `atmos=off`/`none` hint keeps stereo.
+
 **Account info and delivered stream:** on a service's detail page the **Account quality** row
 shows what the signed-in plan grants as Hi-Res, Lossless and Dolby Atmos badges (e.g. Kobuz:
 Hi-Res · Lossless) and the **Last
@@ -268,7 +276,7 @@ request as `stream <service> requested=<tier> delivered="24-bit · 192 kHz · FL
 | --- | --- | --- | --- |
 | **Deeza** | Lossless (`lossless`), High (`high`), Data saver (`low`) | `lossless`, `high`, `low` | `lossless`: FLAC (`fLaC`, `.flac`) on a HiFi plan, otherwise the licence's real grant (MP3 320 / 128, `.mp3`) with the bytes sniffed and re-labelled if they disagree; `high`: MP3 320; `low`: MP3 128 |
 | **Kobuz** | Hi-Res (`hires`), Lossless (`lossless`) | `hi_res`, `lossless` | FLAC 16/44.1 or Hi-Res 24-bit (`.flac`, header verified); other tiers fall back to lossless |
-| **Tydal** | Hi-Res (`hires`), Lossless (`lossless`), High (`high`), Data saver (`low`) | `atmos`, `hi_res`, `lossless`, `high` | Hi-Res DASH FLAC remuxed to native `.flac` (`fLaC` + STREAMINFO + frames); Dolby Atmos fMP4 `.m4a` (`audio/mp4`, `moov`/`dec3` JOC + `moof`/`mdat` + `sidx`) for playback and downloads, committed only after the full file is assembled; CD FLAC as `.flac`; High AAC 320 / Data saver AAC 96 |
+| **Tydal** | Hi-Res (`hires`), Lossless (`lossless`), High (`high`), Data saver (`low`) | `atmos`, `hi_res`, `lossless`, `high` | Auto priority on the top tier: Dolby Atmos first, then Hi-Res, then Lossless (AAC when no FLAC exists). Hi-Res DASH FLAC remuxed to native `.flac` (`fLaC` + STREAMINFO + frames); Dolby Atmos fMP4 `.m4a` (`audio/mp4`, `moov`/`dec3` JOC + `moof`/`mdat` + `sidx`) for playback and downloads, committed only after the full file is assembled; CD FLAC as `.flac`; High AAC 320 / Data saver AAC 96 |
 | **Appel Music** | Hi-Res (`hires`), Lossless (`lossless`), High (`high`) | `atmos`, `hi_res`, `lossless`, `high` | Playback: playable MP4/fMP4 `.m4a` (`audio/mp4`, ALAC or E-AC-3 inside MP4, separate `:play` / `:atmos-play` cache entry) so players can seek; Lossless ALAC 16-bit, High AAC 256; Atmos only on Hi-Res when the track has it |
 | **Amazin Music** | Lossless (`lossless`), High (`high`), Data saver (`low`) | `atmos`, `lossless`, `high`, `low` | `lossless`: UHD/HD FLAC (`.flac`) where the account and track have it; `high`: SD, `low`: LD; `atmos` (or an Atmos hint) requests `SPATIAL_ATMOS`: E-AC-3 JOC (`.eac3`) or 360 Reality Audio, reported with its real codec/mode, otherwise honest stereo fallback |
 

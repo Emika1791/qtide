@@ -32,12 +32,11 @@ class ServiceRegistry(
             http: HttpClient = OkHttpHttpClient(),
             appleEngine: AppleEngine,
             amazonEngine: AmazonEngine,
-            tidalAtmosOnly: () -> Boolean = { false },
         ): Map<Service, ServiceBackend> = Service.entries.associateWith { service ->
             when (service) {
                 Service.DEEZER -> DeezerClient(secrets, http)
                 Service.QOBUZ -> QobuzClient(secrets, http)
-                Service.TIDAL -> TidalClient(secrets, http, atmosOnly = tidalAtmosOnly)
+                Service.TIDAL -> TidalClient(secrets, http)
                 Service.APPLE -> AppleClient(appleEngine)
                 Service.AMAZON -> AmazonClient(amazonEngine, secrets)
             }

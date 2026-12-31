@@ -241,16 +241,74 @@ class TrackMatcherTest {
         assertTrue(withOther.none { it.id == "live192" })
     }
 
+    private fun atmos(
+        id: String,
+        title: String,
+        artist: String = "Artist",
+        album: String? = null,
+        duration: Double = 180.0,
+        explicit: Boolean? = null,
+    ): TrackCandidate = track(title, artist = artist, album = album, duration = duration, id = id, explicit = explicit)
+        .copy(
+            audioQuality = "DOLBY_ATMOS",
+            audioMode = "DOLBY_ATMOS",
+            audioModes = listOf("DOLBY_ATMOS"),
+            atmos = true,
+        )
+
     @Test
-    fun tidalQualityFirstOnlyPromotesTheSameStereoRecording() {
-        val cd = track("Song", artist = "Artist", id = "cd", isrc = "USRC17607839")
-            .copy(durationSec = 180.0, explicit = false)
-        val hires = cd.copy(id = "hires", audioQuality = "HI_RES_LOSSLESS")
-        val live = hires.copy(id = "live", title = "Song (Live)")
-        val explicit = hires.copy(id = "explicit", explicit = true)
-        val atmos = hires.copy(id = "atmos", atmos = true)
-        val ranked = TrackMatcher.preferTidalHiRes(listOf(cd, live, explicit, atmos, hires))
-        assertEquals(listOf("hires", "live", "explicit", "atmos", "cd"), ranked.map { it.id })
+    fun tidalAtmosTwinPairsStereoAndAtmosEditionsByRecording() {
+        val stereo = track("Blinding Lights", artist = "The Weeknd", album = "After Hours", duration = 200.0, id = "stereo", isrc = "USUG11904206")
+            .copy(explicit = false)
+        val albumTwin = atmos("atmos-album", "Blinding Lights", artist = "The Weeknd", album = "After Hours", duration = 201.0, explicit = false)
+            .copy(isrc = "USUG11904251")
+        val singleTwin = atmos("atmos-single", "Blinding Lights", artist = "The Weeknd", album = "Blinding Lights", duration = 200.0, explicit = false)
+        val otherArtist = atmos("atmos-other", "Blinding Lights", artist = "Cover Band", album = "After Hours", duration = 200.0)
+        val long = atmos("atmos-long", "Blinding Lights", artist = "The Weeknd", album = "After Hours", duration = 240.0)
+        val explicitTwin = atmos("atmos-explicit", "Blinding Lights", artist = "The Weeknd", album = "After Hours", duration = 200.0, explicit = true)
+        val remixTwin = atmos("atmos-remix", "Blinding Lights (Remix)", artist = "The Weeknd", album = "Blinding Lights (Remix)", duration = 216.0)
+        val candidates = listOf(singleTwin, otherArtist, long, explicitTwin, albumTwin, remixTwin)
+
+        // Same album beats the single edition; different artist/duration/explicit/version never pair.
+        assertEquals(albumTwin.id, TrackMatcher.tidalAtmosTwin(stereo, candidates)?.id)
+        assertNull(TrackMatcher.tidalAtmosTwin(stereo, listOf(otherArtist, long, explicitTwin, remixTwin)))
+        assertEquals(
+            mapOf("stereo" to albumTwin.id),
+            TrackMatcher.tidalAtmosTwinMap(listOf(stereo, remixTwin, albumTwin, singleTwin)),
+        )
+    }
+
+    @Test
+    fun atmosMarkersInTitlesAreIgnoredButFeaturedVersionsStayApart() {
+        val stereo = track("bad guy", artist = "Billie Eilish", duration = 194.0, id = "stereo")
+        val featStereo = track("bad guy (with Justin Bieber)", artist = "Billie Eilish", duration = 195.0, id = "feat-stereo")
+        val twin = atmos("atmos", "bad guy (Dolby Atmos)", artist = "Billie Eilish", duration = 194.0)
+        val dashTwin = atmos("atmos-dash", "bad guy - Dolby Atmos Mix", artist = "Billie Eilish", duration = 194.0)
+        val featTwin = atmos("atmos-feat", "bad guy (with Justin Bieber)", artist = "Billie Eilish", duration = 195.0)
+
+        assertEquals(twin.id, TrackMatcher.tidalAtmosTwin(stereo, listOf(featTwin, twin, dashTwin))?.id)
+        assertEquals(featTwin.id, TrackMatcher.tidalAtmosTwin(featStereo, listOf(twin, dashTwin, featTwin))?.id)
+        assertTrue(TrackMatcher.isTidalAtmosTwin(stereo, dashTwin))
+        assertFalse(TrackMatcher.isTidalAtmosTwin(stereo, featTwin))
+        assertFalse(TrackMatcher.isTidalAtmosTwin(twin, stereo))
+    }
+
+    @Test
+    fun preferTidalAtmosUpgradesStereoSlotAndCollapsesAtmosCopies() {
+        val stereo = track("Blinding Lights", artist = "The Weeknd", album = "After Hours", duration = 200.0, id = "stereo")
+        val twin = atmos("atmos", "Blinding Lights", artist = "The Weeknd", album = "After Hours", duration = 200.0)
+        val singleTwin = atmos("atmos-single", "Blinding Lights", artist = "The Weeknd", album = "Blinding Lights", duration = 200.0)
+        val remix = track("Blinding Lights (Remix)", artist = "The Weeknd", duration = 216.0, id = "remix")
+        val remixTwin = atmos("atmos-remix", "Blinding Lights (Remix)", artist = "The Weeknd", duration = 216.0)
+        val stereoOnly = track("Starboy", artist = "The Weeknd", duration = 230.0, id = "starboy")
+        val atmosOnly = atmos("atmos-only", "Die With A Smile", artist = "Lady Gaga", duration = 251.0)
+
+        val promoted = TrackMatcher.preferTidalAtmos(
+            listOf(stereo, twin, remix, stereoOnly, singleTwin, atmosOnly, remixTwin),
+        )
+        assertEquals(listOf("atmos", "atmos-remix", "starboy", "atmos-only"), promoted.map { it.id })
+        // Rows without any twin are left untouched.
+        assertEquals(listOf("starboy", "atmos-only"), TrackMatcher.preferTidalAtmos(listOf(stereoOnly, atmosOnly)).map { it.id })
     }
 
     @Test

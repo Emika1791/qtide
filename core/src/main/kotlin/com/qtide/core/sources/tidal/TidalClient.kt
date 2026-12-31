@@ -16,6 +16,7 @@ import com.qtide.core.net.HttpClient
 import com.qtide.core.net.HttpResult
 import com.qtide.core.net.OkHttpHttpClient
 import com.qtide.core.search.ExplicitEditions
+import com.qtide.core.search.TrackMatcher
 import com.qtide.core.server.AudioCache
 import com.qtide.core.server.DashProxy
 import com.qtide.core.util.UrlCodec
@@ -40,9 +41,11 @@ import java.util.concurrent.TimeUnit
  * `data:` URL); progressive FLAC/AAC files are proxied from Tidal's CDN.
  *
  * Tidal's OpenAPI `trackManifests` endpoint is used for Dolby Atmos (`EAC3_JOC`, asked
- * whenever the caller sent an `atmos` hint and falling back to stereo when Tidal has no
+ * whenever the resolver is told Atmos is wanted and falling back to stereo when Tidal has no
  * immersive mix) and as a fallback for Hi-Res FLAC (`FLAC_HIRES`/`FLAC`) when the standard
- * playback endpoint did not produce the requested lossless tier. DASH XML is inspected codec-aware:
+ * playback endpoint did not produce the requested lossless tier. The server asks for Atmos
+ * automatically on Tydal's top tier, so the effective order is Atmos → Hi-Res → Lossless
+ * (→ AAC) without any setting. DASH XML is inspected codec-aware:
  * the best audio representation decides the codec, sample rate, bit depth and label, and
  * DRM-protected manifests are refused.
  *
@@ -52,7 +55,6 @@ import java.util.concurrent.TimeUnit
 class TidalClient(
     private val secrets: SecretSource,
     private val http: HttpClient = OkHttpHttpClient(),
-    private val atmosOnly: () -> Boolean = { false },
 ) : GrantedAudioBackend {
 
     override val service: Service = Service.TIDAL
@@ -72,6 +74,14 @@ class TidalClient(
 
     /** Tracks not currently available in Atmos for this account. */
     private val noAtmosTracks = ConcurrentHashMap.newKeySet<String>()
+
+    /**
+     * Tidal serves Dolby Atmos as a separate catalogue entry (own track ID, often a different
+     * ISRC/album edition). This maps a stereo track ID to its Atmos twin, learned from search
+     * results and lazy stream-time lookups, so `atmos` requests upgrade even for IDs a client
+     * already held before the twin was known.
+     */
+    private val twinTracks = ConcurrentHashMap<String, String>()
     private data class CachedManifest(val found: TidalFound, val expiresAt: Long)
     private val manifests = LinkedHashMap<String, CachedManifest>(16, 0.75f, true)
 
@@ -85,12 +95,19 @@ class TidalClient(
             sessionToken = null
             manifests.clear()
             noAtmosTracks.clear()
+            twinTracks.clear()
         }
     }
 
     private fun rememberNoAtmos(trackId: String) {
         if (noAtmosTracks.size >= NO_ATMOS_CACHE_LIMIT) noAtmosTracks.clear()
         noAtmosTracks += trackId
+    }
+
+    private fun rememberTwin(stereoId: String, twinId: String) {
+        if (stereoId.isEmpty() || twinId.isEmpty() || stereoId == twinId) return
+        if (twinTracks.size >= TWIN_CACHE_LIMIT) twinTracks.clear()
+        twinTracks[stereoId] = twinId
     }
 
     private fun sessionOrThrow(force: Boolean = false): TidalSession {
@@ -118,6 +135,7 @@ class TidalClient(
             if (sessionToken != token) {
                 manifests.clear()
                 noAtmosTracks.clear()
+                twinTracks.clear()
             }
             session = opened
             sessionToken = token
@@ -137,7 +155,17 @@ class TidalClient(
         // Edition hint words (`explicit`, `clean`, `sansürsüz`, …) never go upstream.
         val q = ExplicitEditions.parseQuery(query).cleaned
         if (q.isEmpty()) return emptyList()
-        var active = sessionOrThrow()
+        val tracks = searchTracksRaw(sessionOrThrow(), q)
+        if (tracks.isNotEmpty()) {
+            // Learn stereo-id → Atmos-edition pairs so stream requests for either ID can upgrade.
+            for ((stereoId, twinId) in TrackMatcher.tidalAtmosTwinMap(tracks)) rememberTwin(stereoId, twinId)
+        }
+        return tracks
+    }
+
+    /** One `/v1/search/tracks` call; a 401 refreshes the session once before signing out. */
+    private fun searchTracksRaw(initial: TidalSession, q: String): List<TrackCandidate> {
+        var active = initial
         val url = "https://api.tidal.com/v1/search/tracks?query=${UrlCodec.percentEncode(q)}" +
             "&limit=$SEARCH_LIMIT&countryCode=${UrlCodec.percentEncode(active.country)}"
         var response = get(url, active.accessToken)
@@ -175,9 +203,16 @@ class TidalClient(
             if (atmos) rawModes += "DOLBY_ATMOS"
 
             val explicit: Boolean? = if (o.containsKey("explicit") && o["explicit"] !is JsonNull) o.bool("explicit") else null
+            val rawTitle = o.text("title").orEmpty()
+            val version = o.text("version").orEmpty().trim()
+            val title = if (version.isNotEmpty() && !rawTitle.contains(version, ignoreCase = true)) {
+                "$rawTitle ($version)"
+            } else {
+                rawTitle
+            }
             val candidate = TrackCandidate(
                 id = id,
-                title = o.text("title").orEmpty(),
+                title = title,
                 artist = artist.takeIf { it.isNotBlank() },
                 album = album.text("title")?.takeIf { it.isNotBlank() },
                 durationSec = o.long("duration")?.toDouble(),
@@ -242,15 +277,34 @@ class TidalClient(
     private data class TrackInfo(
         val modes: Set<String>?,
         val unauthorized: Boolean = false,
-    )
+        val title: String = "",
+        val artist: String = "",
+        val album: String = "",
+        val durationSec: Double? = null,
+        val explicit: Boolean? = null,
+        val isAtmos: Boolean = false,
+    ) {
+        /** Minimal candidate used to pair this track with a Dolby Atmos twin; null when too sparse. */
+        fun twinSource(trackId: String): TrackCandidate? {
+            if (title.isBlank() || artist.isBlank() || durationSec == null) return null
+            return TrackCandidate(
+                id = trackId,
+                title = title,
+                artist = artist,
+                album = album.ifBlank { null },
+                durationSec = durationSec,
+                explicit = explicit,
+                atmos = if (isAtmos) true else null,
+            )
+        }
+    }
 
     override fun resolveStream(trackId: String, quality: Quality): ResolvedStream? =
         resolveStream(trackId, quality, atmosWanted = false)
 
     override fun resolveStream(trackId: String, quality: Quality, atmosWanted: Boolean): ResolvedStream? {
         val token = secrets.get(SecretSource.TIDAL_REFRESH_TOKEN)?.trim()
-        val strict = atmosOnly()
-        val picked = resolveFound(trackId, quality, atmosWanted || strict, strict) ?: return null
+        val picked = resolveFound(trackId, quality, atmosWanted) ?: return null
         val resolved = resolvedFrom(trackId, quality, picked)
         if (resolved is ResolvedStream.Cached) synchronized(lock) {
             if (sessionToken == token) {
@@ -287,36 +341,62 @@ class TidalClient(
         var lastRefusalText = ""
         var lastReasonText = ""
 
-        // 1) Dolby Atmos: OpenAPI trackManifests (EAC3_JOC) whenever the caller asked for it.
-        // `/v1/tracks` audioModes are not a reliable Atmos signal (Tidal can omit DOLBY_ATMOS
-        // there while the OpenAPI manifest still serves EAC3_JOC), so ask Tidal directly and
-        // let the stereo ladder below answer when there is no immersive mix.
+        // 1) Dolby Atmos: OpenAPI trackManifests (EAC3_JOC) first whenever Atmos is wanted
+        // (the server wants it automatically on Tydal's top tier). `/v1/tracks` audioModes
+        // are not a reliable Atmos signal (Tidal can omit DOLBY_ATMOS there while the OpenAPI
+        // manifest still serves EAC3_JOC), so ask Tidal directly and let the stereo ladder
+        // below answer when there is no immersive mix. `strict` is only used by cache fills
+        // that must reproduce an already-resolved Atmos variant.
         if (strict && trackId in noAtmosTracks) throw ServiceException("atmos_unavailable", 404)
         if (atmosWanted && trackId !in noAtmosTracks) {
-            var outcome = openApiManifest(active, trackId, listOf("EAC3_JOC"))
-            if (outcome.unauthorized && refreshOnce()) {
-                outcome = openApiManifest(active, trackId, listOf("EAC3_JOC"))
+            var definitiveNoAtmos = false
+            var rateLimited = false
+            var atmosRefusal = ""
+            var atmosReason = ""
+
+            fun tryAtmos(id: String): TidalFound? {
+                var outcome = openApiManifest(active, id, listOf("EAC3_JOC"))
+                if (outcome.unauthorized && refreshOnce()) {
+                    outcome = openApiManifest(active, id, listOf("EAC3_JOC"))
+                }
+                if (outcome.unauthorized) {
+                    reset()
+                    throw ServiceException("signed_out", 404)
+                }
+                if (outcome.status != 0) lastStatus = outcome.status
+                val found = if (outcome.attrs != null) buildAtmosFound(outcome.attrs) else null
+                if (found != null) return found
+                val noAtmos = outcome.permanent || outcome.status == 404 || outcome.reason == "preview" ||
+                    outcome.attrs?.let { "EAC3_JOC" !in it.formats } == true
+                if (noAtmos) definitiveNoAtmos = true
+                if (outcome.rateLimited) rateLimited = true
+                if (lastRefusal.isNotBlank()) atmosRefusal = lastRefusal
+                if (outcome.attrs == null && outcome.reason.isNotBlank()) atmosReason = "Tydal manifest ${outcome.reason}"
+                return null
             }
-            if (outcome.unauthorized) {
-                reset()
-                throw ServiceException("signed_out", 404)
+
+            val direct = tryAtmos(trackId)
+            if (direct != null) return direct
+            if (definitiveNoAtmos) {
+                // Tydal keeps the Dolby Atmos mix as its own catalogue entry (separate track ID,
+                // often a different ISRC and album edition). When the requested ID itself has no
+                // Atmos manifest, look up that twin and stream its EAC3_JOC manifest instead.
+                val twinId = twinTracks[trackId] ?: findAtmosTwin(active, trackId, track)
+                if (twinId != null && twinId != trackId) {
+                    definitiveNoAtmos = false
+                    val viaTwin = tryAtmos(twinId)
+                    if (viaTwin != null) return viaTwin
+                }
             }
-            if (outcome.status != 0) lastStatus = outcome.status
-            val atmosFound = if (outcome.attrs != null) buildAtmosFound(outcome.attrs) else null
-            if (atmosFound != null) return atmosFound
             // A definite "no Atmos" answer is remembered; transient errors are retried next time.
-            val noAtmos = outcome.permanent || outcome.status == 404 || outcome.reason == "preview" ||
-                outcome.attrs?.let { "EAC3_JOC" !in it.formats } == true
-            if (noAtmos) {
-                rememberNoAtmos(trackId)
-            }
+            if (definitiveNoAtmos) rememberNoAtmos(trackId)
+            if (atmosRefusal.isNotBlank()) lastRefusalText = atmosRefusal
+            if (atmosReason.isNotBlank()) lastReasonText = atmosReason
             if (strict) {
-                if (noAtmos) throw ServiceException("atmos_unavailable", 404)
-                if (outcome.rateLimited) throw ServiceException("rate_limited", 429)
+                if (trackId in noAtmosTracks) throw ServiceException("atmos_unavailable", 404)
+                if (rateLimited) throw ServiceException("rate_limited", 429)
                 throw ServiceException("upstream_error", 502)
             }
-            if (lastRefusal.isNotBlank()) lastRefusalText = lastRefusal
-            if (outcome.attrs == null && outcome.reason.isNotBlank()) lastReasonText = "Tydal manifest ${outcome.reason}"
         }
 
         // 2) Standard playback ladder (Hi-Res → CD → AAC), codec-aware.
@@ -801,7 +881,56 @@ class TidalClient(
                 }
             }
         }
-        return TrackInfo(effective)
+        val rawTitle = song.text("title").orEmpty()
+        val version = song.text("version").orEmpty().trim()
+        val title = if (version.isNotEmpty() && !rawTitle.contains(version, ignoreCase = true)) {
+            "$rawTitle ($version)"
+        } else {
+            rawTitle
+        }
+        val artist = song.array("artists")
+            ?.mapNotNull { entry -> (entry as? JsonObject).text("name")?.takeIf { it.isNotBlank() } }
+            ?.joinToString(", ")
+            .orEmpty()
+            .ifBlank { song.obj("artist").text("name").orEmpty() }
+        val album = song.obj("album").text("title").orEmpty()
+        val duration = song.long("duration")?.toDouble()
+        val explicit: Boolean? = if (song.containsKey("explicit") && song["explicit"] !is JsonNull) song.bool("explicit") else null
+        val isAtmos = "DOLBY_ATMOS" in actual || "DOLBY_ATMOS" in (effective ?: emptySet())
+        return TrackInfo(
+            modes = effective,
+            title = title,
+            artist = artist,
+            album = album,
+            durationSec = duration,
+            explicit = explicit,
+            isAtmos = isAtmos,
+        )
+    }
+
+    /**
+     * Finds the Dolby Atmos edition of a stereo track ID. Tidal's catalogue lists the Atmos mix as
+     * a separate track (own ID, often a different ISRC and album edition), so a search by the
+     * track's own title + artist is matched with [TrackMatcher.tidalAtmosTwin]. Best-effort:
+     * failures return null and the caller keeps the stereo ladder. Found pairs are remembered.
+     */
+    private fun findAtmosTwin(active: TidalSession, trackId: String, info: TrackInfo): String? {
+        twinTracks[trackId]?.let { return it }
+        if (info.isAtmos) return null
+        val source = info.twinSource(trackId) ?: return null
+        val primaryArtist = source.artist.orEmpty().substringBefore(",").trim()
+        val query = listOf(source.title.trim(), primaryArtist).filter { it.isNotEmpty() }.joinToString(" ")
+        if (query.isBlank()) return null
+        val results = try {
+            searchTracksRaw(active, query)
+        } catch (_: ServiceException) {
+            return null
+        }
+        val pairs = TrackMatcher.tidalAtmosTwinMap(results)
+        for ((stereoId, twinId) in pairs) rememberTwin(stereoId, twinId)
+        val twin = TrackMatcher.tidalAtmosTwin(source, results) ?: return null
+        rememberTwin(trackId, twin.id)
+        return twin.id
     }
 
     private fun one(active: TidalSession, trackId: String, step: String): Attempt {
@@ -1220,6 +1349,7 @@ class TidalClient(
         private const val MAX_SEGMENT_BYTES = 96L * 1024 * 1024
         private const val ASSET_NOT_READY_ATTEMPTS: Int = 2
         private const val NO_ATMOS_CACHE_LIMIT: Int = 512
+        private const val TWIN_CACHE_LIMIT: Int = 4096
         private const val MANIFEST_CACHE_LIMIT = 128
         private val MANIFEST_TTL_NS = TimeUnit.SECONDS.toNanos(45)
         private const val TIDAL_IMAGE_BASE = "https://resources.tidal.com/images/"

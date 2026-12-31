@@ -25,3 +25,8 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.mockwebserver)
 }
+
+tasks.withType<Test>().configureEach {
+    // Forward `-Dqtide.live=1` from the Gradle CLI to the test JVM for opt-in live tests.
+    System.getProperty("qtide.live")?.let { systemProperty("qtide.live", it) }
+}
