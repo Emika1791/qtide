@@ -3,6 +3,23 @@
 All notable changes are listed in this file. The version number is kept in sync between
 `app/build.gradle.kts` (`versionName`) and `core/.../util/Version.kt` (`QtideVersion.MANIFEST`).
 
+## 1.7.2 - 31.12.2026 (pre-release)
+
+Version `1.7.2` / `versionCode 28` (`app/build.gradle.kts`, `QtideVersion.MANIFEST`,
+`HttpClient.USER_AGENT`).
+
+- **Tydal Dolby Atmos fill waits for the complete file:** like Appel Music's Dolby Atmos
+  download, Tydal's fMP4 cache fill no longer publishes a `.part.ready` marker or serves a
+  growing `.part` through `GrowingFileResponder`. The init segment, `sidx` and all media
+  segments finish first, then the cache adopts the complete `.m4a` and serves it with normal
+  Range responses. Growing raw-fMP4 streams are not playable by Media3/Mochy, which broke the
+  automatic Dolby upgrade audition and left the track on Hi-Res.
+- **Unchanged:** Tydal Atmos still delivers one fMP4 `.m4a` (`audio/mp4`, `dec3` JOC +
+  `moof`/`mdat` + `sidx`) for playback and downloads; Tydal FLAC keeps its growing-file fill.
+- **Tests:** `TidalNativeFileTest` asserts no `.ready` marker exists while the fMP4 fill is
+  fetching init/segments; the remaining layout, `.m4a` route, HEAD and Range-seek assertions
+  still pass.
+
 ## 1.7.1 - 31.12.2026 (pre-release)
 
 Version `1.7.1` / `versionCode 27` (`app/build.gradle.kts`, `QtideVersion.MANIFEST`,

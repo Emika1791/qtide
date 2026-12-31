@@ -83,7 +83,7 @@
 
 ### İndirilen dosyanın uzantısı ya da biçimi yanlış
 - Önbellekteki her dosya gerçek uzantısı ve `Content-Type` değeriyle sunulur: Deeza/Kobuz/Tydal FLAC ve Hi-Res için `.flac` (Tydal DASH tek native FLAC olur) ve Amazin Music UHD/HD FLAC için `.flac`, Amazin Music ve LastWave indirmelerindeki Appel Dolby Atmos için `.eac3`, Amazin Music 360 Reality Audio için `.ac4`, LastWave indirmelerindeki Appel ALAC için `.alac`, AAC, Tydal Dolby Atmos (fMP4) / Appel ve Amazin oynatma için `.m4a`, MP3 için `.mp3`.
-- Appel Music oynatma ve BitChord/Mochy indirmeleri aranabilir MP4/fMP4 `.m4a` zarfını alır; yalnızca açık LastWave indirmesi (`X-LW-Intent: download` veya `LastWave-Downloader` user agent) native `.eac3` / `.alac` alır. Tydal Dolby Atmos da oynatma ve indirmede aynı aranabilir MP4/fMP4 `.m4a` (`audio/mp4`) dosyasını alır; ham `.eac3` üretilmez. Amazin Music oynatma çalınabilir bir MP4 zarfı (`.m4a`, `audio/mp4`) alır; indirmeler yerel dosyayı alır.
+- Appel Music oynatma ve BitChord/Mochy indirmeleri aranabilir MP4/fMP4 `.m4a` zarfını alır; yalnızca açık LastWave indirmesi (`X-LW-Intent: download` veya `LastWave-Downloader` user agent) native `.eac3` / `.alac` alır. Tydal Dolby Atmos da oynatma ve indirmede aynı aranabilir MP4/fMP4 `.m4a` (`audio/mp4`) dosyasını alır ve dosya sunulmadan önce tamamen birleştirilir; ham `.eac3` üretilmez. Amazin Music oynatma çalınabilir bir MP4 zarfı (`.m4a`, `audio/mp4`) alır; indirmeler yerel dosyayı alır.
 - Deeza FLAC yerine MP3 verirse dosya `.mp3` olarak etiketlenir ve kaydedilir, bozuk `.flac` olarak asla.
 
 ### Kalite düşük kalıyor / "Kalite yükseltiliyor" yükseltmeden kayboluyor

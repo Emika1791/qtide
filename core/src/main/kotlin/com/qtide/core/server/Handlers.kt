@@ -445,8 +445,9 @@ class Handlers(
             when (outcome) {
                 is DownloadJobs.EnsureOutcome.Started, is DownloadJobs.EnsureOutcome.Joined -> {
                     val job = outcome.job!!
-                    // Apple's streaming fill writes a `.ready` marker (expected total bytes)
-                    // after the init segment lands; serve the growing `.part` from that point on.
+                    // A fill that publishes a `.ready` marker (Deezer/Tidal FLAC) can be
+                    // served from the growing `.part`; fills that don't (Apple, Tidal fMP4)
+                    // wait for the complete download, then commit and serve normal Range.
                     val readyTotal = awaitReadyTotal(readyFile, job, jobAwaitMs)
                     if (readyTotal != null && readyTotal > 0 && !job.isDone) {
                         val part = cache.partFile(key)

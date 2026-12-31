@@ -472,10 +472,12 @@ class TidalClient(
 
     /**
      * Cache fill for a DASH track: re-resolves the manifest, then writes the native file
-     * straight into [target]. Whenever the segment sizes can be probed (Tidal answers a
-     * small Range GET with `Content-Range`), the expected total is published in the
-     * `<target>.ready` marker first so the server can serve the growing `.part` through
-     * [com.qtide.core.server.GrowingFileResponder] while the segments are still arriving.
+     * straight into [target]. FLAC fills may publish the `<target>.ready` marker (when the
+     * segment sizes can be probed via a small Range GET) so the server can stream the
+     * growing `.part` through [com.qtide.core.server.GrowingFileResponder]. fMP4 fills
+     * (E-AC-3/Atmos, ALAC, AAC) deliberately publish no ready marker: like Apple's Hiro
+     * download they wait for the complete file, then commit it to the cache and serve it
+     * with normal Range responses. Media3/Mochy cannot play a growing raw-fMP4 stream.
      */
     override fun cachedAudioFile(
         trackId: String,
@@ -521,8 +523,9 @@ class TidalClient(
             when (meta.codec) {
                 "flac" -> assembleFlac(rep, target, ready)
                 // E-AC-3/Atmos keeps its fMP4 envelope (moov/dec3 + moof/mdat) for playback
-                // and downloads alike, with a sidx index so players can seek.
-                else -> assembleFmp4(rep, target, ready)
+                // and downloads alike, with a sidx index so players can seek. The fill waits
+                // for the whole file (no ready marker), matching Apple's committed-cache flow.
+                else -> assembleFmp4(rep, target)
             }
         } catch (e: Exception) {
             runCatching { target.delete() }
@@ -614,8 +617,11 @@ class TidalClient(
      * segments concatenated into one fMP4 file. A `sidx` box is inserted between `moov` and
      * the first `moof` when the stream does not already carry one, so players (Media3) get
      * a seek map instead of treating the file as unseekable.
+     *
+     * No `.ready` marker is written: the file is only exposed after the fill job completes
+     * and the cache adopts it (same committed-cache flow as Apple's Dolby Atmos M4A).
      */
-    private fun assembleFmp4(rep: DashProxy.Representation, target: File, ready: File) {
+    private fun assembleFmp4(rep: DashProxy.Representation, target: File) {
         val urls = rep.mediaUrls
         if (urls.isEmpty()) throw ServiceException("upstream_error", 502)
         val init = rep.initUrl?.let { fetchSegment(it, MAX_INIT_BYTES) } ?: ByteArray(0)
@@ -632,7 +638,6 @@ class TidalClient(
                     )
                 }
                 if (sidx != null) out.write(sidx)
-                writeReady(ready, init.size.toLong() + (sidx?.size ?: 0) + layouts.sumOf { it.totalBytes })
                 for ((i, url) in urls.withIndex()) {
                     val segment = fetchSegment(url)
                     if (segment.size.toLong() != layouts[i].totalBytes) {

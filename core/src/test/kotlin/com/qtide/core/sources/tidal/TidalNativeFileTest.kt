@@ -49,6 +49,8 @@ class TidalNativeFileTest {
         val probes: MutableList<Pair<String, String>> = Collections.synchronizedList(ArrayList())
         val streams: MutableList<String> = Collections.synchronizedList(ArrayList())
         val requests get() = api.requests
+        @Volatile
+        var onOpenStream: ((String) -> Unit)? = null
 
         fun enqueueJson(status: Int, body: String) = api.enqueueJson(status, body)
 
@@ -85,6 +87,7 @@ class TidalNativeFileTest {
         override fun openStream(url: String, method: String, headers: Map<String, String>): StreamCall {
             val bytes = media[url] ?: error("unexpected stream: $url")
             streams += url
+            onOpenStream?.invoke(url)
             return object : StreamCall {
                 override val status: Int = 200
                 override val headers: Map<String, String> = mapOf("content-length" to bytes.size.toString())
@@ -203,6 +206,13 @@ class TidalNativeFileTest {
         val dir = Files.createTempDirectory("qtide-tidal-eac3").toFile()
         try {
             val target = File(dir, "atmos.part")
+            val ready = File(target.path + ".ready")
+            // Like Apple's Hiro download, an fMP4 fill must not expose a growing `.part`:
+            // Media3/Mochy cannot play a growing raw-fMP4 stream, so no ready marker may
+            // appear while the init/segments are being fetched.
+            http.onOpenStream = { url ->
+                assertFalse("fMP4 fill published a growing-file marker at $url", ready.exists())
+            }
             val meta = TidalClient(secrets, http).cachedAudioFile("123", Quality.HIRES, target, true)!!
 
             assertEquals("audio/mp4", meta.mime)

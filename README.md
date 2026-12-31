@@ -268,7 +268,7 @@ request as `stream <service> requested=<tier> delivered="24-bit · 192 kHz · FL
 | --- | --- | --- | --- |
 | **Deeza** | Lossless (`lossless`), High (`high`), Data saver (`low`) | `lossless`, `high`, `low` | `lossless`: FLAC (`fLaC`, `.flac`) on a HiFi plan, otherwise the licence's real grant (MP3 320 / 128, `.mp3`) with the bytes sniffed and re-labelled if they disagree; `high`: MP3 320; `low`: MP3 128 |
 | **Kobuz** | Hi-Res (`hires`), Lossless (`lossless`) | `hi_res`, `lossless` | FLAC 16/44.1 or Hi-Res 24-bit (`.flac`, header verified); other tiers fall back to lossless |
-| **Tydal** | Hi-Res (`hires`), Lossless (`lossless`), High (`high`), Data saver (`low`) | `atmos`, `hi_res`, `lossless`, `high` | Hi-Res DASH FLAC remuxed to native `.flac` (`fLaC` + STREAMINFO + frames); Dolby Atmos fMP4 `.m4a` (`audio/mp4`, `moov`/`dec3` JOC + `moof`/`mdat` + `sidx`) for playback and downloads; CD FLAC as `.flac`; High AAC 320 / Data saver AAC 96 |
+| **Tydal** | Hi-Res (`hires`), Lossless (`lossless`), High (`high`), Data saver (`low`) | `atmos`, `hi_res`, `lossless`, `high` | Hi-Res DASH FLAC remuxed to native `.flac` (`fLaC` + STREAMINFO + frames); Dolby Atmos fMP4 `.m4a` (`audio/mp4`, `moov`/`dec3` JOC + `moof`/`mdat` + `sidx`) for playback and downloads, committed only after the full file is assembled; CD FLAC as `.flac`; High AAC 320 / Data saver AAC 96 |
 | **Appel Music** | Hi-Res (`hires`), Lossless (`lossless`), High (`high`) | `atmos`, `hi_res`, `lossless`, `high` | Playback: playable MP4/fMP4 `.m4a` (`audio/mp4`, ALAC or E-AC-3 inside MP4, separate `:play` / `:atmos-play` cache entry) so players can seek; Lossless ALAC 16-bit, High AAC 256; Atmos only on Hi-Res when the track has it |
 | **Amazin Music** | Lossless (`lossless`), High (`high`), Data saver (`low`) | `atmos`, `lossless`, `high`, `low` | `lossless`: UHD/HD FLAC (`.flac`) where the account and track have it; `high`: SD, `low`: LD; `atmos` (or an Atmos hint) requests `SPATIAL_ATMOS`: E-AC-3 JOC (`.eac3`) or 360 Reality Audio, reported with its real codec/mode, otherwise honest stereo fallback |
 
@@ -279,9 +279,9 @@ Every cached response carries a real file extension and `Content-Type` plus
 file with the right suffix.
 
 - **Deeza, Kobuz, Tydal:** downloads and streams serve the same single file — `.flac`
-  for FLAC/Hi-Res (Tydal DASH segments are converted on the phone while streaming through the
-  growing-file responder), `.m4a` (fMP4, `audio/mp4`) for Tydal Dolby Atmos, `.m4a` for AAC,
-  `.mp3` for MP3.
+  for FLAC/Hi-Res (Tydal DASH FLAC segments are converted on the phone while streaming through
+  the growing-file responder), `.m4a` (fMP4, `audio/mp4`) for Tydal Dolby Atmos (assembled
+  first, then served complete with normal Range responses), `.m4a` for AAC, `.mp3` for MP3.
 - **Appel Music:** BitChord and Mochy (and LastWave playback) receive the MP4/fMP4 wrapper
   (`.m4a`, `audio/mp4`) their players can seek and probe. An explicit LastWave download
   (`X-LW-Intent: download` header or `LastWave-Downloader` user agent) receives the native
@@ -388,9 +388,9 @@ LastWave  ──┘   (loopback; LAN sharing: <lan-ip>:8765)  server   ├──
   (`server/ChaquopyAppleEngine.kt`, `app/src/main/python/qtide_apple.py` with the vendored,
   unmodified `hiro/` and `kotone/` packages), target app detection and link generation (`util/`).
 - **Streaming** — `/stream/<id>` resolves to a cached native file, a proxied upstream URL or a
-  Tydal DASH manifest converted to a single file (`.flac` or seekable fMP4 `.m4a`); large files are
-  written to `AudioCache` as `.part` (with `.part.ready` for growing playback) and renamed
-  atomically. Appel Music downloads run through Hiro straight into `AudioCache` (`.eac3` for
+  Tydal DASH manifest converted to a single file (`.flac`, or seekable fMP4 `.m4a` committed
+  after the full fill); large files are written to `AudioCache` as `.part` (with `.part.ready`
+  for growing FLAC playback) and renamed atomically. Appel Music downloads run through Hiro straight into `AudioCache` (`.eac3` for
   Dolby Atmos, `.alac` for ALAC, `.m4a` for AAC; separate cache entries for Atmos). Appel
   playback requests use the playable MP4/fMP4 wrapper (`.m4a` / `audio/mp4`, separate `:play`
   cache entry) so players can seek and scrub; only explicit download requests
