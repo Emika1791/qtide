@@ -5,6 +5,7 @@ import com.qtide.core.audio.testFlacInit
 import com.qtide.core.audio.testFlacStreamInfo
 import com.qtide.core.audio.testMp4Box
 import com.qtide.core.model.Quality
+import com.qtide.core.model.ResolvedStream
 import com.qtide.core.model.SecretSource
 import com.qtide.core.net.HttpClient
 import com.qtide.core.net.HttpResult
@@ -113,7 +114,11 @@ class TidalNativeFileTest {
         val dir = Files.createTempDirectory("qtide-tidal-flac").toFile()
         try {
             val target = File(dir, "track.part")
-            val meta = TidalClient(secrets, http).cachedAudioFile("123", Quality.HIRES, target, false)!!
+            val client = TidalClient(secrets, http)
+            val resolved = client.resolveStream("123", Quality.HIRES) as ResolvedStream.Cached
+            val requestCount = http.requests.size
+            val meta = client.cachedAudioFile("123", Quality.HIRES, target, false, false, resolved.cacheKey)!!
+            assertEquals(requestCount, http.requests.size)
 
             assertEquals("audio/flac", meta.mime)
             assertEquals("flac", meta.codec)

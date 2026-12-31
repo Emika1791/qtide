@@ -18,7 +18,7 @@ class TidalLadderTest {
     @Test
     fun audioModesNarrowTheHiResLadder() {
         assertEquals(listOf("HI_RES_LOSSLESS", "LOSSLESS"), TidalClient.planFor(Quality.HIRES, setOf("HIRES_LOSSLESS", "LOSSLESS", "STEREO")))
-        assertEquals(listOf("LOSSLESS"), TidalClient.planFor(Quality.HIRES, setOf("LOSSLESS")))
+        assertEquals(listOf("HI_RES_LOSSLESS", "LOSSLESS"), TidalClient.planFor(Quality.HIRES, setOf("LOSSLESS")))
         assertEquals(listOf("HIGH", "LOW"), TidalClient.planFor(Quality.HIRES, setOf("STEREO")))
         assertEquals(listOf("HIGH", "LOW"), TidalClient.planFor(Quality.HIRES, setOf("DOLBY_ATMOS")))
         // Hires-only flag still implies FLAC exists.

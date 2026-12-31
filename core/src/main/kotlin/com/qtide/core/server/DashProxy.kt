@@ -58,6 +58,7 @@ object DashProxy {
         val mediaUrls: List<String> = emptyList(),
         /** Total playable duration of the representation from the manifest (ms), when known. */
         val durationMs: Long? = null,
+        val id: String = "",
     )
 
     private class Built(
@@ -83,7 +84,14 @@ object DashProxy {
         null
     }
 
-    private fun rewriteOrNull(xml: ByteArray, localBase: String): Rewritten? {
+    /** Native assembly needs upstream segment URLs, without a rewritten XML document. */
+    fun extractRepresentations(xml: ByteArray): List<Representation>? = try {
+        rewriteOrNull(xml, "http://127.0.0.1", serializeXml = false)?.representations
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun rewriteOrNull(xml: ByteArray, localBase: String, serializeXml: Boolean = true): Rewritten? {
         val doc = parseSecurely(xml) ?: return null
         val root = doc.documentElement ?: return null
         if (localName(root) != "MPD") return null
@@ -112,7 +120,7 @@ object DashProxy {
                         localBase = localBase,
                         segments = segments,
                     ) ?: return null
-                    rewrites += RepRewrite(rep, generated.elements)
+                    if (serializeXml) rewrites += RepRewrite(rep, generated.elements)
                     planned += Representation(
                         codecs = attr(rep, "codecs").ifBlank { attr(adaptation, "codecs") },
                         mimeType = attr(rep, "mimeType").ifBlank { attr(adaptation, "mimeType") },
@@ -120,11 +128,13 @@ object DashProxy {
                         initUrl = generated.initUrl,
                         mediaUrls = generated.mediaUrls,
                         durationMs = generated.durationMs,
+                        id = attr(rep, "id"),
                     )
                 }
             }
         }
         if (repCount == 0 || segments.isEmpty()) return null
+        if (!serializeXml) return Rewritten(ByteArray(0), segments, planned)
 
         // Every representation now carries absolute local URLs, so remote BaseURL carriers
         // and the original addressing elements can be dropped from the whole document.

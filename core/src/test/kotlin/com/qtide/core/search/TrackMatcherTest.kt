@@ -242,6 +242,18 @@ class TrackMatcherTest {
     }
 
     @Test
+    fun tidalQualityFirstOnlyPromotesTheSameStereoRecording() {
+        val cd = track("Song", artist = "Artist", id = "cd", isrc = "USRC17607839")
+            .copy(durationSec = 180.0, explicit = false)
+        val hires = cd.copy(id = "hires", audioQuality = "HI_RES_LOSSLESS")
+        val live = hires.copy(id = "live", title = "Song (Live)")
+        val explicit = hires.copy(id = "explicit", explicit = true)
+        val atmos = hires.copy(id = "atmos", atmos = true)
+        val ranked = TrackMatcher.preferTidalHiRes(listOf(cd, live, explicit, atmos, hires))
+        assertEquals(listOf("hires", "live", "explicit", "atmos", "cd"), ranked.map { it.id })
+    }
+
+    @Test
     fun editionMarkersAreNotPartOfTheParsedTitle() {
         val parsed = TrackMatcher.parseTitle("Song (Explicit Version)")
         assertEquals("song", parsed.baseNormalized)

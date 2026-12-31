@@ -3,10 +3,12 @@ package com.qtide.core.sources.tidal
 import com.qtide.core.model.Quality
 import com.qtide.core.model.ResolvedStream
 import com.qtide.core.model.SecretSource
+import com.qtide.core.model.ServiceException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertThrows
 import org.junit.Test
 
 /** OpenAPI `trackManifests`: Dolby Atmos (EAC3_JOC) and the Hi-Res FLAC fallback. */
@@ -108,6 +110,31 @@ class TidalAtmosTest {
         assertEquals("aac", second.meta.codec)
         assertEquals(false, second.meta.atmos)
         assertEquals(1, openApiRequests(http).size)
+    }
+
+    @Test
+    fun atmosOnlyRequiresAtmosAndDistinguishesTransientFailure() {
+        val http = FakeTidalHttp()
+        enqueueSession(http)
+        http.enqueueJson(200, atmosTrackJson)
+        http.enqueue(503, "unavailable")
+        http.enqueueJson(200, atmosTrackJson)
+        http.enqueueJson(200, openApiManifestJson(atmosXml))
+        http.enqueueJson(200, atmosTrackJson)
+        http.enqueueJson(403, """{"errors":[{"code":"CLIENT_NOT_ENTITLED"}]}""")
+        val tidal = TidalClient(secrets, http, atmosOnly = { true })
+
+        val failure = assertThrows(ServiceException::class.java) {
+            tidal.resolveStream("123", Quality.HIRES)
+        }
+        assertEquals("upstream_error", failure.code)
+        val atmos = tidal.resolveStream("123", Quality.HIRES) as ResolvedStream.Cached
+        assertEquals(true, atmos.meta.atmos)
+        val unavailable = assertThrows(ServiceException::class.java) {
+            tidal.resolveStream("124", Quality.HIRES)
+        }
+        assertEquals("atmos_unavailable", unavailable.code)
+        assertFalse(http.requests.any { it.url.contains("playbackinfopostpaywall") })
     }
 
     @Test
@@ -256,7 +283,7 @@ class TidalAtmosTest {
 
         val resolved = client(http).resolveStream("123", Quality.HIRES) as ResolvedStream.Cached
         assertEquals("flac", resolved.meta.codec)
-        assertEquals("LOSSLESS", resolved.meta.audioQuality)
+        assertEquals("HI_RES_LOSSLESS", resolved.meta.audioQuality)
 
         val open = openApiRequests(http)
         assertEquals(2, open.size)

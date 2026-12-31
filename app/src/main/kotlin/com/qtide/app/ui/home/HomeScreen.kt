@@ -213,7 +213,8 @@ fun HomeScreen(
     fun openTarget(target: TargetApp) {
         val intent = TargetApps.opener(context.packageManager, target)
         val opened = intent != null && runCatching { context.startActivity(intent) }.isSuccess
-        if (!opened) copyAction.showMessage(openFailedMsg)
+        if (opened) viewModel.startServer()
+        else copyAction.showMessage(openFailedMsg)
     }
 
     val server = state.server
@@ -221,11 +222,12 @@ fun HomeScreen(
     val lanIp = remember(settingsRevision, lanEnabled) { if (lanEnabled) LocalHosts.lanIpv4() else null }
     val configuredPort = remember(settingsRevision) { viewModel.settings.port }
     val port = (server as? ServerState.Running)?.port ?: configuredPort
-    val address = if (lanIp != null) "$lanIp:$port" else "127.0.0.1:$port"
+    val address = "127.0.0.1:$port"
+    val lanAddress = lanIp?.let { "http://$it:$port/" }
     val lanNotice = when {
         !lanEnabled -> null
         lanIp == null -> stringResource(R.string.home_lan_no_network)
-        else -> stringResource(R.string.home_lan_warning, address)
+        else -> stringResource(R.string.home_lan_warning, lanAddress ?: "")
     }
     val selectedTargets = TargetApp.entries.filter { it in state.selectedTargets }
 
@@ -264,11 +266,13 @@ fun HomeScreen(
                 ServerHero(
                     server = server,
                     address = address,
+                    lanAddress = lanAddress,
                     lanNotice = lanNotice,
                     selectedTargets = selectedTargets,
                     stats = stats,
                     accounts = state.accounts,
                     onCopyAddress = { copyAction.copy(address, address) },
+                    onCopyLanAddress = { lanAddress?.let { copyAction.copy(it, it) } },
                     onStart = { viewModel.startServer() },
                     onStop = { viewModel.stopServer() },
                     onRetry = { viewModel.startServer() },
@@ -407,11 +411,13 @@ private val HeroPingEasing = CubicBezierEasing(0.2f, 0.7f, 0.3f, 1f)
 private fun ServerHero(
     server: ServerState,
     address: String,
+    lanAddress: String?,
     lanNotice: String?,
     selectedTargets: List<TargetApp>,
     stats: ServerStatsSnapshot,
     accounts: Map<Service, AccountUiState>,
     onCopyAddress: () -> Unit,
+    onCopyLanAddress: () -> Unit,
     onStart: () -> Unit,
     onStop: () -> Unit,
     onRetry: () -> Unit,
@@ -561,8 +567,6 @@ private fun ServerHero(
                         lineHeight = 15.sp,
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier.padding(top = 8.dp),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 if (selectedTargets.isNotEmpty()) {
@@ -584,6 +588,14 @@ private fun ServerHero(
                         modifier = Modifier.padding(top = 8.dp),
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (lanAddress != null) {
+                    IpCopyChip(
+                        address = lanAddress,
+                        ink = ink,
+                        onCopy = onCopyLanAddress,
+                        modifier = Modifier.padding(top = 8.dp),
                     )
                 }
             }

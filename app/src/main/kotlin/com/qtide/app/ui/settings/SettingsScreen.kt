@@ -456,6 +456,33 @@ fun SettingsGeneralPage(onBack: () -> Unit) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(start = 4.dp, bottom = 6.dp),
         )
+        SectionHeader(title = stringResource(R.string.settings_tidal_playback))
+        SwitchRow(
+            title = stringResource(R.string.settings_tidal_atmos_only),
+            supporting = stringResource(R.string.settings_tidal_atmos_only_note),
+            checked = remember(revision) { settings.tidalAtmosOnly },
+            onCheckedChange = { settings.tidalAtmosOnly = it },
+        )
+        Text(
+            text = stringResource(R.string.settings_tidal_search_order),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 4.dp, bottom = 2.dp),
+        )
+        PillSegmentedControl(
+            options = listOf(
+                stringResource(R.string.settings_tidal_first_result),
+                stringResource(R.string.settings_tidal_quality_first),
+            ),
+            selectedIndex = if (remember(revision) { settings.tidalQualityFirst }) 1 else 0,
+            onSelect = { settings.tidalQualityFirst = it == 1 },
+        )
+        Text(
+            text = stringResource(R.string.settings_tidal_search_order_note),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 4.dp, bottom = 6.dp),
+        )
     }
 
     if (languageOpen) {

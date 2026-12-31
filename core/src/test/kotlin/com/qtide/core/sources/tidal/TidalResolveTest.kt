@@ -37,7 +37,7 @@ class TidalResolveTest {
         assertEquals("flac", resolved.meta.container)
         assertEquals("flac", resolved.meta.codec)
         assertEquals(96000, resolved.meta.sampleRate)
-        assertEquals(24, resolved.meta.bitDepth)
+        assertNull(resolved.meta.bitDepth)
         assertEquals("96 kHz · FLAC", resolved.meta.quality)
         assertEquals("audio/flac", resolved.meta.contentType)
         assertTrue(resolved.cacheKey.endsWith("-dash-flac"))
@@ -66,7 +66,7 @@ class TidalResolveTest {
             playbackBtsJson("https://cdn.tidal.example/cd/track.flac", codecs = "flac", audioQuality = "LOSSLESS"),
         )
 
-        val resolved = client(http).resolveStream("123", Quality.HIRES) as ResolvedStream.Proxy
+        val resolved = client(http).resolveStream("123", Quality.LOSSLESS) as ResolvedStream.Proxy
 
         assertEquals("https://cdn.tidal.example/cd/track.flac", resolved.upstreamUrl)
         assertTrue(resolved.headers.isEmpty())
@@ -138,6 +138,7 @@ class TidalResolveTest {
         // Hi-Res rung answers with AAC; CD rung is the first real FLAC.
         http.enqueueJson(200, playbackBtsJson("https://cdn.tidal.example/aac/hi.mp4", codecs = "mp4a.40.2", audioQuality = "HIGH"))
         http.enqueueJson(200, playbackBtsJson("https://cdn.tidal.example/cd/track.flac", codecs = "flac", audioQuality = "LOSSLESS"))
+        http.enqueue(503, "unavailable")
 
         val resolved = client(http).resolveStream("123", Quality.HIRES) as ResolvedStream.Proxy
         assertEquals("https://cdn.tidal.example/cd/track.flac", resolved.upstreamUrl)
@@ -157,16 +158,21 @@ class TidalResolveTest {
     }
 
     @Test
-    fun planAudioModesSkipHiResWhenTrackHasNoHiresMaster() {
+    fun cdCatalogAndCdPlaybackDoNotPreventAHiResOpenApiUpgrade() {
         val http = FakeTidalHttp()
         enqueueSession(http)
         http.enqueueJson(200, trackPlanJson("LOSSLESS", "STEREO"))
         http.enqueueJson(200, playbackBtsJson("https://cdn.tidal.example/cd/track.flac", codecs = "flac", audioQuality = "LOSSLESS"))
+        val hires441 = dashXml.replace("96000\"", "44100\" bitDepth=\"24\" codecs=\"flac\"")
+        http.enqueueJson(200, openApiManifestJson(hires441, formats = listOf("FLAC_HIRES")))
 
-        client(http).resolveStream("123", Quality.HIRES)
-        val play = http.requests.last()
-        assertTrue(play.url.contains("audioquality=LOSSLESS"))
-        assertEquals(1, http.requests.count { it.url.contains("playbackinfopostpaywall") })
+        val resolved = client(http).resolveStream("123", Quality.HIRES) as ResolvedStream.Cached
+        assertEquals(44100, resolved.meta.sampleRate)
+        assertEquals(24, resolved.meta.bitDepth)
+        assertEquals("HI_RES_LOSSLESS", resolved.meta.audioQuality)
+        assertEquals("24-bit / 44.1 kHz · FLAC", resolved.meta.quality)
+        assertTrue(http.requests.single { it.url.contains("playbackinfopostpaywall") }.url.contains("audioquality=HI_RES_LOSSLESS"))
+        assertTrue(http.requests.last().url.contains("/trackManifests/123?"))
     }
 
     @Test

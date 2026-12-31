@@ -3,6 +3,7 @@ package com.qtide.core.server
 import com.qtide.core.model.AudioFormat
 import com.qtide.core.model.MediaKind
 import com.qtide.core.model.Quality
+import com.qtide.core.model.GrantedAudioBackend
 import com.qtide.core.model.ResolvedStream
 import com.qtide.core.model.Service
 import com.qtide.core.model.ServiceBackend
@@ -52,6 +53,7 @@ class Handlers(
     private val fillLogger: ((String) -> Unit)? = null,
     /** Session stats: the real delivered stream of every `/stream` is recorded here. */
     private val stats: ServerStats? = null,
+    private val tidalQualityFirst: () -> Boolean = { false },
 ) {
     /**
      * Port advertised in absolute media URLs. Starts at the configured port and is updated by
@@ -109,9 +111,10 @@ class Handlers(
         val q = req.queryParam("q")?.trim().orEmpty()
         if (q.isEmpty()) return json(200, CombinedJson.searchResponse(emptyList()), NO_STORE)
         if (q.length > MAX_QUERY_LENGTH) return HttpResponse.error(400, "bad_request")
-        // LastWave search sends `quality` (atmos|hi_res|lossless|high|low) and `atmos=auto|none`;
-        // search results do not depend on the tier, so the shared parser covers both clients.
-        val quality = Quality.parse(service, req.queryParam("quality"))
+        val qualityRaw = req.queryParam("quality")
+        val quality = Quality.parse(service, qualityRaw)
+        val preferHiRes = service == Service.TIDAL && quality == Quality.HIRES &&
+            !qualityRaw.equals("atmos", ignoreCase = true) && tidalQualityFirst()
         val backend = backends(service) ?: return json(200, CombinedJson.searchResponse(emptyList()), NO_STORE)
         // Query expansion (raw/cleaned + title/artist/base variants) runs as at most 3
         // parallel upstream calls inside one 10 s budget; rows are merged by id/ISRC.
@@ -121,7 +124,7 @@ class Handlers(
             .distinctBy { it.lowercase() }
             .take(TrackMatcher.MAX_EXPANDED_QUERIES)
         val tracks = try {
-            searchVariants(backend, q, variants, quality)
+            searchVariants(backend, q, variants, quality, keepEditions = preferHiRes)
         } catch (e: ServiceException) {
             if (e.code == "signed_out") return json(200, CombinedJson.searchResponse(emptyList()), NO_STORE)
             return serviceError(e)
@@ -134,7 +137,8 @@ class Handlers(
         // explicit/clean twins follow the query hint or the user's explicit policy (default
         // explicit-first); clean rows are kept and only moved behind their twin.
         val ranked = TrackMatcher.rank(tracks, q, explicitPolicy())
-        return json(200, CombinedJson.searchResponse(ranked), NO_STORE)
+        val results = if (preferHiRes) TrackMatcher.preferTidalHiRes(ranked) else ranked
+        return json(200, CombinedJson.searchResponse(results), NO_STORE)
     }
 
     private fun searchVariants(
@@ -142,6 +146,7 @@ class Handlers(
         original: String,
         variants: List<String>,
         quality: Quality,
+        keepEditions: Boolean,
     ): List<TrackCandidate> {
         val first = variants.firstOrNull() ?: original
         if (variants.size <= 1) return backend.search(first, quality)
@@ -168,7 +173,7 @@ class Handlers(
             }
         }
         if (succeeded == 0 && failure != null) throw failure
-        return TrackMatcher.merge(merged)
+        return if (keepEditions) merged.distinctBy { it.id } else TrackMatcher.merge(merged)
     }
 
     // ---- stream -------------------------------------------------------------
@@ -351,19 +356,19 @@ class Handlers(
         if (meta == null) {
             val backend = backends(grant.service) ?: return HttpResponse.error(404, "signed_out")
             val metaSpec = grant.meta
-            val readyFile = File(cache.dir, "$key.part.ready")
+            val readyFile = cache.readyFile(key)
             val outcome = jobs.ensure(key) {
                 val fillStartedAt = System.currentTimeMillis()
                 try {
                     // Prefer the streaming fill (Deezer/Apple): the file is written + decrypted
                     // straight into the cache `.part` file, so big files never sit in the heap.
-                    val streamed = backend.cachedAudioFile(
-                        grant.trackId,
-                        grant.quality,
-                        cache.partFile(key),
-                        atmosWanted = grant.meta?.atmos == true,
-                        nativeFile = grant.nativeFile,
-                    )
+                    val part = cache.partFile(key)
+                    val atmos = grant.meta?.atmos == true
+                    val streamed = if (backend is GrantedAudioBackend) {
+                        backend.cachedAudioFile(grant.trackId, grant.quality, part, atmos, grant.nativeFile, key)
+                    } else {
+                        backend.cachedAudioFile(grant.trackId, grant.quality, part, atmos, grant.nativeFile)
+                    }
                     if (streamed != null) {
                         val partBytes = runCatching { cache.partFile(key).length() }.getOrDefault(0L)
                         cache.storeFromPart(
@@ -446,7 +451,7 @@ class Handlers(
                     if (readyTotal != null && readyTotal > 0 && !job.isDone) {
                         val part = cache.partFile(key)
                         val reader = try {
-                            RandomAccessFile(part, "r")
+                            if (part.isFile && part.length() > 0L) RandomAccessFile(part, "r") else null
                         } catch (e: IOException) {
                             null
                         }

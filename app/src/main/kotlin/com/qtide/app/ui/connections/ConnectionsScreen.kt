@@ -97,7 +97,6 @@ import com.qtide.app.ui.navigation.FloatingNavBar
 import com.qtide.app.ui.navigation.RootTab
 import com.qtide.app.util.LinkFactory
 import com.qtide.core.model.Service
-import com.qtide.core.util.LocalHosts
 
 /**
  * The Add-ons root tab. It leads with one wide target card: the chosen app (brand tile and
@@ -121,10 +120,6 @@ fun ConnectionsScreen(
     val context = LocalContext.current
     val state by viewModel.state.collectAsStateWithLifecycle()
     val settingsRevision by viewModel.settings.revision.collectAsStateWithLifecycle()
-    val lanEnabled = remember(settingsRevision) { viewModel.settings.lanSharingEnabled }
-    val lanHost = remember(settingsRevision, lanEnabled) {
-        if (lanEnabled) LocalHosts.lanIpv4() ?: LinkFactory.HOST else LinkFactory.HOST
-    }
     val snackbarHostState = remember { SnackbarHostState() }
     val copyAction = rememberCopyAction(snackbarHostState)
     val topBarState = rememberTopAppBarState()
@@ -160,7 +155,8 @@ fun ConnectionsScreen(
     fun openTarget(target: TargetApp) {
         val intent = TargetApps.opener(context.packageManager, target)
         val ok = intent != null && runCatching { context.startActivity(intent) }.isSuccess
-        if (!ok) copyAction.showMessage(openFailedMsg)
+        if (ok) viewModel.startServer()
+        else copyAction.showMessage(openFailedMsg)
     }
 
     if (pickerOpen) {
@@ -183,7 +179,7 @@ fun ConnectionsScreen(
             targets = activeTargets,
             account = state.accounts[sheetService] ?: AccountUiState.SignedOut,
             pathKey = state.pathKey,
-            host = lanHost,
+            host = LinkFactory.HOST,
             port = livePort,
             serverRunning = serverRunning,
             copyAction = copyAction,

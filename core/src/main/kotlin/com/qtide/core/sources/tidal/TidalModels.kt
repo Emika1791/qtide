@@ -59,6 +59,7 @@ internal data class TidalFound(
     val audioModes: List<String> = emptyList(),
     val atmos: Boolean? = null,
     val audioQuality: String? = null,
+    val representationId: String? = null,
 )
 
 /** Attributes of a successful OpenAPI `trackManifests` answer. */

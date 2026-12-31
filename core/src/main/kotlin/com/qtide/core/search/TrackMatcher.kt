@@ -561,6 +561,35 @@ object TrackMatcher {
     fun qualityRank(track: TrackCandidate): Long =
         (track.sampleRate ?: 0).toLong() * 1000L + (track.bitDepth ?: 0)
 
+    /** Move a catalogue Hi-Res edition into the slot of the same stereo recording. */
+    internal fun preferTidalHiRes(tracks: List<TrackCandidate>): List<TrackCandidate> {
+        fun recordingKey(track: TrackCandidate): List<String>? {
+            val isrc = track.isrc?.trim()?.uppercase()?.takeIf { it.isNotEmpty() } ?: return null
+            val duration = track.durationSec ?: return null
+            val artist = normalizeArtist(track.artist).takeIf { it.isNotEmpty() } ?: return null
+            if (track.atmos == true) return null
+            return listOf(isrc, normalize(track.title), artist, duration.toString(), ExplicitEditions.editionOf(track).name)
+        }
+
+        val results = tracks.toMutableList()
+        val firstSlots = HashMap<List<String>, Int>()
+        for ((index, track) in tracks.withIndex()) {
+            val key = recordingKey(track) ?: continue
+            val first = firstSlots.getOrPut(key) { index }
+            if (first != index && track.hasTidalHiRes() && !results[first].hasTidalHiRes()) {
+                results[index] = results[first]
+                results[first] = track
+            }
+        }
+        return results
+    }
+
+    private fun TrackCandidate.hasTidalHiRes(): Boolean =
+        (listOfNotNull(audioQuality) + audioModes).any {
+            val tier = it.uppercase().replace("_", "")
+            tier == "HIRESLOSSLESS" || tier == "HIRES"
+        } || (bitDepth ?: 0) > 16 || (sampleRate ?: 0) > 48000
+
     /**
      * Dedupes merged upstream results by id, then by ISRC (when known), keeping the first row
      * unless a duplicate is strictly higher quality (a 192 kHz edition replaces a 96 kHz one),

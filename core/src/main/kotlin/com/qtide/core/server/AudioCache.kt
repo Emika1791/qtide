@@ -63,7 +63,10 @@ class AudioCache(
         evict(keepKey = null)
     }
 
-    private fun metaFile(key: String) = File(dir, "$key.json")
+    /** Variant suffixes like `:atmos-play` are valid cache keys but not portable file names. */
+    private fun filePrefix(key: String): String = key.replace(':', '_')
+
+    private fun metaFile(key: String) = File(dir, "${filePrefix(key)}.json")
 
     fun file(meta: AudioMeta): File = File(dir, meta.filename)
 
@@ -92,7 +95,10 @@ class AudioCache(
      * Returns the final metadata.
      */
     /** The `.part` path a streaming backend writes into before [storeFromPart] adopts it. */
-    fun partFile(key: String): File = File(dir, "$key.part")
+    fun partFile(key: String): File = File(dir, "${filePrefix(key)}.part")
+
+    /** Ready marker written by streaming fills that publish the expected total size early. */
+    fun readyFile(key: String): File = File(dir, "${filePrefix(key)}.part.ready")
 
     @Synchronized
     @Throws(IOException::class)
@@ -177,16 +183,10 @@ class AudioCache(
     ): AudioMeta {
         val now = clock()
         val ext = extensionFor(codec, mime)
-        val filename = "$key.$ext"
+        val filename = "${filePrefix(key)}.$ext"
         val dataFile = File(dir, filename)
         val partFile = partFile(key)
-        try {
-            replaceFile(partFile, dataFile)
-        } catch (e: IOException) {
-            runCatching { partFile.delete() }
-            runCatching { dataFile.delete() }
-            throw e
-        }
+        replaceFile(partFile, dataFile)
         val meta = AudioMeta(
             key = key,
             service = service.slug,
@@ -231,9 +231,9 @@ class AudioCache(
         val referenced = HashSet<String>()
         for (f in dir.listFiles() ?: return) {
             if (!f.isFile || !f.name.endsWith(".json")) continue
-            val key = f.name.removeSuffix(".json")
+            val prefix = f.name.removeSuffix(".json")
             val meta = readMeta(f)
-            if (meta == null || meta.key != key || meta.filename.isBlank()) {
+            if (meta == null || filePrefix(meta.key) != prefix || meta.filename.isBlank()) {
                 f.delete()
                 continue
             }
@@ -286,7 +286,7 @@ class AudioCache(
 
     private fun writeMetaAtomic(meta: AudioMeta) {
         val target = metaFile(meta.key)
-        val part = File(dir, "${meta.key}.json.part")
+        val part = File(dir, "${filePrefix(meta.key)}.json.part")
         FileOutputStream(part).use { out ->
             out.write(QtideJson.encodeToString(AudioMeta.serializer(), meta).toByteArray(Charsets.UTF_8))
             out.flush()
@@ -295,13 +295,7 @@ class AudioCache(
     }
 
     private fun replaceFile(src: File, dst: File) {
-        if (dst.exists() && !dst.delete()) {
-            // Fall back to copy if rename-over fails.
-        }
-        if (!src.renameTo(dst)) {
-            src.copyTo(dst, overwrite = true)
-            src.delete()
-        }
+        java.nio.file.Files.move(src.toPath(), dst.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
     }
 
     private fun deleteEntry(key: String, filename: String?) {

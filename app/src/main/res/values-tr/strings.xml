@@ -91,7 +91,7 @@
     <string name="home_update_details">Ayrıntılar</string>
     <string name="home_update_later">Sonra</string>
     <string name="home_copy_address">Adresi kopyala</string>
-    <string name="home_lan_warning">LAN paylaşımı açık: linkler bu cihazın ağ adresini kullanır. Tüm eklenti bağlantıları için başka bir cihazın tarayıcısında http://%1$s/ adresini aç. Aynı ağda bu sayfayı açan ya da bir bağlantıyı (pathKey dahil) bilen herkes bu cihaz üzerinden yayın yapabilir.</string>
+    <string name="home_lan_warning">LAN paylaşımı açık. Tüm eklenti bağlantıları için başka bir cihazın tarayıcısında %1$s adresini aç. Aynı ağda bu sayfayı açan ya da bir bağlantıyı (pathKey dahil) bilen herkes bu cihaz üzerinden yayın yapabilir.</string>
     <string name="home_lan_no_network">LAN paylaşımı açık, ancak Wi‑Fi/Ethernet adresi bulunamadı.</string>
     <string name="home_diagnostics_button">Tanılama</string>
     <string name="home_remove_account">Hesabı kaldır</string>
@@ -275,7 +275,7 @@
     <string name="settings_port_invalid">1024 ile 65535 arasında bir sayı gir.</string>
     <string name="settings_port_save">Kaydet</string>
     <string name="settings_lan_sharing">LAN paylaşımı</string>
-    <string name="settings_lan_sharing_note">Varsayılan kapalıdır. Açıldığında sunucu 0.0.0.0 adresine bağlanır ve bu cihazın LAN IP\'sini kabul eder; linkler Wi‑Fi/Ethernet adresini kullanır ve http://&lt;lan-ip&gt;:8765/ adresi tüm eklenti bağlantılarını ağdaki herkese gösterir. Aynı ağda bu sayfayı açan ya da bir bağlantıyı (pathKey dahil) bilen herkes bu cihaz üzerinden yayın yapabilir.</string>
+    <string name="settings_lan_sharing_note">Varsayılan kapalıdır. Açıldığında sunucu Wi‑Fi veya Ethernet üzerinden bağlantı kabul eder. Ana Sayfa’daki ayrı LAN adresi, tarayıcıda tüm eklenti bağlantılarını açar. Aynı ağda bu sayfayı açan ya da bir bağlantıyı (pathKey dahil) bilen herkes bu cihaz üzerinden yayın yapabilir.</string>
     <string name="settings_idle_section">Boşta otomatik durdurma</string>
     <string name="settings_idle_auto_stop">Boşta kalınca sunucuyu durdur</string>
     <string name="settings_idle_auto_stop_note">Bu süre boyunca istek gelmezse sunucuyu durdurur ve bildirimi kaldırır; aktif istek, aktarım ve indirmeler sunucuyu çalışır tutar. LAN paylaşımı açık ya da kapalıyken çalışır.</string>
@@ -713,6 +713,13 @@
 
     <string name="settings_explicit_policy">Explicit / clean sürümler</string>
     <string name="settings_explicit_policy_note">Arama sonuçlarında iki sürüm de kalır; tercih edilen önce listelenir.</string>
+    <string name="settings_tidal_playback">Tydal oynatma</string>
+    <string name="settings_tidal_atmos_only">Yalnızca Dolby Atmos</string>
+    <string name="settings_tidal_atmos_only_note">Dolby Atmos akışı olmayan parçalar stereo olarak çalınmaz.</string>
+    <string name="settings_tidal_search_order">Tydal arama sırası</string>
+    <string name="settings_tidal_first_result">İlk sonuç</string>
+    <string name="settings_tidal_quality_first">Kalite öncelikli</string>
+    <string name="settings_tidal_search_order_note">Kalite öncelikli mod, Hi-Res aramalarında aynı kaydın Hi-Res sürümünü öne alır.</string>
     <string name="settings_explicit_first">Explicit önce</string>
     <string name="settings_explicit_clean_first">Clean önce</string>
     <string name="settings_explicit_any">Fark etmez</string>

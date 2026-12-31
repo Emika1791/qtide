@@ -3,6 +3,28 @@
 All notable changes are listed in this file. The version number is kept in sync between
 `app/build.gradle.kts` (`versionName`) and `core/.../util/Version.kt` (`QtideVersion.MANIFEST`).
 
+## 1.7.0 - 31.12.2026
+
+Version `1.7.0` / `versionCode 26` (`app/build.gradle.kts`, `QtideVersion.MANIFEST`,
+`HttpClient.USER_AGENT`).
+
+- **Tydal Hi-Res fix:** when Tidal's standard playback answer is CD FLAC, Qtide retries the
+  same track's OpenAPI manifest for `FLAC_HIRES` and reports the delivered bit depth and
+  sample rate. 24-bit / 44.1 kHz counts as Hi-Res; CD FLAC stays as the fallback. DASH
+  representations are selected by codec/id and the resolved manifest is reused by the cache
+  fill instead of re-resolving the track.
+- **Tydal playback settings (Settings → General → Tydal playback):** opt-in **Dolby Atmos
+  only** never falls back to stereo and distinguishes an unavailable Atmos stream from a
+  temporary upstream error. **Tydal search order** ("First result" / "Quality first")
+  promotes a Hi-Res edition only when it is the same recording (ISRC, title, artist,
+  duration and explicit/clean edition) on Hi-Res searches.
+- **LAN links split:** same-device add-on links and the Home address chip use `127.0.0.1`.
+  Home shows a separate copyable LAN browser URL (`http://<lan-ip>:<port>/`) using the live
+  server port; Connections never hands out the LAN host for on-device clients.
+- **Server and cache:** launching BitChord, Mochy or LastWave from Qtide starts the server.
+  Cache files use portable names for variant keys (e.g. Apple/Amazon `:atmos-play`), and
+  cache fills are tied to the resolved variant key.
+
 ## 1.6.0 - 20.12.2026
 
 Version `1.6.0` / `versionCode 25` (`app/build.gradle.kts`, `QtideVersion.MANIFEST`,

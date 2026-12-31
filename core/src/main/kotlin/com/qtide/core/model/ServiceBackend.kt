@@ -90,6 +90,18 @@ interface ServiceBackend {
     fun fillNote(): String? = null
 }
 
+/** Backend whose cache fill must match an already resolved stream variant. */
+interface GrantedAudioBackend : ServiceBackend {
+    fun cachedAudioFile(
+        trackId: String,
+        quality: Quality,
+        target: java.io.File,
+        atmosWanted: Boolean,
+        nativeFile: Boolean,
+        cacheKey: String,
+    ): CachedAudioMeta?
+}
+
 /** Format metadata for a cache file written by [ServiceBackend.cachedAudioFile]. */
 data class CachedAudioMeta(
     val mime: String,

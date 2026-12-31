@@ -8,7 +8,7 @@ import com.qtide.core.model.Quality
 import com.qtide.core.model.ResolvedStream
 import com.qtide.core.model.SecretSource
 import com.qtide.core.model.Service
-import com.qtide.core.model.ServiceBackend
+import com.qtide.core.model.GrantedAudioBackend
 import com.qtide.core.model.ServiceException
 import com.qtide.core.model.StreamMeta
 import com.qtide.core.model.TrackCandidate
@@ -42,7 +42,7 @@ import java.util.concurrent.TimeUnit
  * Tidal's OpenAPI `trackManifests` endpoint is used for Dolby Atmos (`EAC3_JOC`, asked
  * whenever the caller sent an `atmos` hint and falling back to stereo when Tidal has no
  * immersive mix) and as a fallback for Hi-Res FLAC (`FLAC_HIRES`/`FLAC`) when the standard
- * playback endpoint did not produce a lossless answer. DASH XML is inspected codec-aware:
+ * playback endpoint did not produce the requested lossless tier. DASH XML is inspected codec-aware:
  * the best audio representation decides the codec, sample rate, bit depth and label, and
  * DRM-protected manifests are refused.
  *
@@ -52,7 +52,8 @@ import java.util.concurrent.TimeUnit
 class TidalClient(
     private val secrets: SecretSource,
     private val http: HttpClient = OkHttpHttpClient(),
-) : ServiceBackend {
+    private val atmosOnly: () -> Boolean = { false },
+) : GrantedAudioBackend {
 
     override val service: Service = Service.TIDAL
 
@@ -69,8 +70,10 @@ class TidalClient(
     private var session: TidalSession? = null
     private var sessionToken: String? = null
 
-    /** Tracks Tidal definitively answered "no Atmos" for; avoids an OpenAPI call on every replay. */
+    /** Tracks not currently available in Atmos for this account. */
     private val noAtmosTracks = ConcurrentHashMap.newKeySet<String>()
+    private data class CachedManifest(val found: TidalFound, val expiresAt: Long)
+    private val manifests = LinkedHashMap<String, CachedManifest>(16, 0.75f, true)
 
     override fun verify(secret: SecretSource): AccountInfo? = TidalAuth.verify(secret, http)
 
@@ -80,8 +83,9 @@ class TidalClient(
         synchronized(lock) {
             session = null
             sessionToken = null
+            manifests.clear()
+            noAtmosTracks.clear()
         }
-        noAtmosTracks.clear()
     }
 
     private fun rememberNoAtmos(trackId: String) {
@@ -111,6 +115,10 @@ class TidalClient(
             throw ServiceException("signed_out", 404)
         }
         synchronized(lock) {
+            if (sessionToken != token) {
+                manifests.clear()
+                noAtmosTracks.clear()
+            }
             session = opened
             sessionToken = token
         }
@@ -240,11 +248,20 @@ class TidalClient(
         resolveStream(trackId, quality, atmosWanted = false)
 
     override fun resolveStream(trackId: String, quality: Quality, atmosWanted: Boolean): ResolvedStream? {
-        val picked = resolveFound(trackId, quality, atmosWanted) ?: return null
-        return resolvedFrom(trackId, quality, picked)
+        val token = secrets.get(SecretSource.TIDAL_REFRESH_TOKEN)?.trim()
+        val strict = atmosOnly()
+        val picked = resolveFound(trackId, quality, atmosWanted || strict, strict) ?: return null
+        val resolved = resolvedFrom(trackId, quality, picked)
+        if (resolved is ResolvedStream.Cached) synchronized(lock) {
+            if (sessionToken == token) {
+                manifests[resolved.cacheKey] = CachedManifest(picked, System.nanoTime() + MANIFEST_TTL_NS)
+                if (manifests.size > MANIFEST_CACHE_LIMIT) manifests.remove(manifests.keys.first())
+            }
+        }
+        return resolved
     }
 
-    private fun resolveFound(trackId: String, quality: Quality, atmosWanted: Boolean): TidalFound? {
+    private fun resolveFound(trackId: String, quality: Quality, atmosWanted: Boolean, strict: Boolean = false): TidalFound? {
         var active = sessionOrThrow()
         lastReason = ""
         lastRefusal = ""
@@ -274,6 +291,7 @@ class TidalClient(
         // `/v1/tracks` audioModes are not a reliable Atmos signal (Tidal can omit DOLBY_ATMOS
         // there while the OpenAPI manifest still serves EAC3_JOC), so ask Tidal directly and
         // let the stereo ladder below answer when there is no immersive mix.
+        if (strict && trackId in noAtmosTracks) throw ServiceException("atmos_unavailable", 404)
         if (atmosWanted && trackId !in noAtmosTracks) {
             var outcome = openApiManifest(active, trackId, listOf("EAC3_JOC"))
             if (outcome.unauthorized && refreshOnce()) {
@@ -287,8 +305,15 @@ class TidalClient(
             val atmosFound = if (outcome.attrs != null) buildAtmosFound(outcome.attrs) else null
             if (atmosFound != null) return atmosFound
             // A definite "no Atmos" answer is remembered; transient errors are retried next time.
-            if (outcome.permanent || outcome.attrs != null || outcome.reason == "preview") {
+            val noAtmos = outcome.permanent || outcome.status == 404 || outcome.reason == "preview" ||
+                outcome.attrs?.let { "EAC3_JOC" !in it.formats } == true
+            if (noAtmos) {
                 rememberNoAtmos(trackId)
+            }
+            if (strict) {
+                if (noAtmos) throw ServiceException("atmos_unavailable", 404)
+                if (outcome.rateLimited) throw ServiceException("rate_limited", 429)
+                throw ServiceException("upstream_error", 502)
             }
             if (lastRefusal.isNotBlank()) lastRefusalText = lastRefusal
             if (outcome.attrs == null && outcome.reason.isNotBlank()) lastReasonText = "Tydal manifest ${outcome.reason}"
@@ -311,24 +336,25 @@ class TidalClient(
             if (attempt.status == 401) break
         }
 
-        // 3) Hi-Res OpenAPI fallback when the standard endpoint did not yield a lossless answer.
+        // The standard endpoint can answer a Hi-Res request with CD FLAC. Keep it as a fallback.
         var flacFound = found.firstOrNull { it.codec == "flac" || it.codec == "alac" }
+        val needsHiRes = quality == Quality.HIRES && flacFound?.isHiRes() != true
         val losslessPossible = modes == null || modes.isEmpty() ||
             modes.any { it == "HIRES_LOSSLESS" || it == "LOSSLESS" }
-        if (flacFound == null && (quality == Quality.HIRES || quality == Quality.LOSSLESS) && losslessPossible &&
-            !modes.isNullOrEmpty() && lastStatus != 401
+        if ((needsHiRes || (quality == Quality.LOSSLESS && flacFound == null && !modes.isNullOrEmpty())) && losslessPossible &&
+            (lastStatus != 404 || !modes.isNullOrEmpty()) && lastStatus != 401
         ) {
             var outcome = openApiManifest(active, trackId, listOf("FLAC_HIRES", "FLAC"))
-            if (outcome.unauthorized && refreshOnce()) {
+            if (outcome.unauthorized && flacFound == null && refreshOnce()) {
                 outcome = openApiManifest(active, trackId, listOf("FLAC_HIRES", "FLAC"))
             }
-            if (outcome.unauthorized) {
+            if (outcome.unauthorized && flacFound == null) {
                 reset()
                 throw ServiceException("signed_out", 404)
             }
             if (outcome.status != 0) lastStatus = outcome.status
             val hiresFound = if (outcome.attrs != null) buildOpenApiFlacFound(outcome.attrs) else null
-            if (hiresFound != null) {
+            if (hiresFound != null && (flacFound == null || hiresFound.isHiRes())) {
                 found += hiresFound
                 flacFound = hiresFound
             } else {
@@ -357,6 +383,9 @@ class TidalClient(
         }
         return picked
     }
+
+    private fun TidalFound.isHiRes(): Boolean =
+        (codec == "flac" || codec == "alac") && isHiResPcm(sampleRate, bitDepth)
 
     /**
      * DASH answers (Hi-Res FLAC, Dolby Atmos E-AC-3, ALAC/AAC) are delivered as a native
@@ -427,7 +456,10 @@ class TidalClient(
     private fun dashCacheKey(trackId: String, quality: Quality, picked: TidalFound): String {
         val codec = AudioFormat.codecKey(picked.codec) ?: "audio"
         val base = AudioCache.keyFor(Service.TIDAL, trackId, quality)
-        return base + "-dash-$codec" + if (picked.atmos == true) "-atmos" else ""
+        val losslessVariant = if (codec == "flac" || codec == "alac") {
+            "-${picked.sampleRate ?: 0}-${picked.bitDepth ?: 0}"
+        } else ""
+        return "$base$losslessVariant-dash-$codec" + if (picked.atmos == true) "-atmos" else ""
     }
 
     // ---- DASH → native single file (streaming-friendly cache fill) -------------
@@ -444,14 +476,39 @@ class TidalClient(
         quality: Quality,
         target: File,
         atmosWanted: Boolean,
+    ): CachedAudioMeta? = fillAudio(trackId, quality, target, atmosWanted, cacheKey = null)
+
+    override fun cachedAudioFile(
+        trackId: String,
+        quality: Quality,
+        target: File,
+        atmosWanted: Boolean,
+        nativeFile: Boolean,
+        cacheKey: String,
+    ): CachedAudioMeta? = fillAudio(trackId, quality, target, atmosWanted, cacheKey)
+
+    private fun fillAudio(
+        trackId: String,
+        quality: Quality,
+        target: File,
+        atmosWanted: Boolean,
+        cacheKey: String?,
     ): CachedAudioMeta? {
-        val picked = resolveFound(trackId, quality, atmosWanted) ?: return null
+        val token = secrets.get(SecretSource.TIDAL_REFRESH_TOKEN)?.trim()
+        val cached = synchronized(lock) {
+            if (cacheKey == null || sessionToken != token) null else
+                manifests[cacheKey]?.takeIf { System.nanoTime() < it.expiresAt }?.found
+        }
+        val picked = cached ?: resolveFound(trackId, quality, atmosWanted, strict = atmosWanted && cacheKey != null)
+            ?: return null
+        if (cacheKey != null && (picked.xml == null || cacheKey != dashCacheKey(trackId, quality, picked))) {
+            throw ServiceException("stream_unavailable", 404)
+        }
         val xml = picked.xml ?: return null
         val meta = streamMetaFor(picked)
-        // Only `representations` is used below (its init/media URLs are the upstream ones), so
-        // the local base passed to rewrite never reaches a client or a request.
-        val rewritten = DashProxy.rewrite(xml, "http://127.0.0.1") ?: throw ServiceException("upstream_error", 502)
-        val rep = pickDashRepresentation(rewritten.representations, meta.codec)
+        val representations = DashProxy.extractRepresentations(xml) ?: throw ServiceException("upstream_error", 502)
+        val rep = picked.representationId?.let { id -> representations.firstOrNull { it.id == id } }
+            ?: pickDashRepresentation(representations, meta.codec)
             ?: throw ServiceException("upstream_error", 502)
         val ready = File(target.path + ".ready")
         try {
@@ -784,6 +841,12 @@ class TidalClient(
         val codecs = parsed.text("codecs").orEmpty()
         val granted = body.text("audioQuality")
         val found = if (codecs.contains("flac", ignoreCase = true)) {
+            val rate = (parsed.long("sampleRate") ?: body.long("sampleRate"))
+                ?.takeIf { it in 8000..384000 }?.toInt()
+            val depth = (parsed.long("bitDepth") ?: body.long("bitDepth"))
+                ?.takeIf { it in 8..32 }?.toInt()
+            val hiRes = isHiResPcm(rate, depth)
+            val cdDefault = !hiRes && !granted.equals("HI_RES_LOSSLESS", ignoreCase = true)
             TidalFound(
                 url = streamUrl,
                 xml = null,
@@ -791,15 +854,15 @@ class TidalClient(
                 codec = "flac",
                 container = "flac",
                 manifest = "none",
-                label = "CD · FLAC",
-                sampleRate = 44100,
-                bitDepth = 16,
+                label = flacLabel(rate ?: if (cdDefault) 44100 else null, depth),
+                sampleRate = rate ?: if (cdDefault) 44100 else null,
+                bitDepth = depth ?: if (cdDefault) 16 else null,
                 bitrate = null,
                 contentType = "audio/flac",
                 audioMode = "STEREO",
                 audioModes = listOf("STEREO"),
                 atmos = false,
-                audioQuality = granted ?: "LOSSLESS",
+                audioQuality = flacQuality(rate, depth),
             )
         } else {
             when (granted) {
@@ -842,8 +905,8 @@ class TidalClient(
         }
         return when (kind) {
             TidalDash.CodecKind.FLAC -> {
-                val rate = rep.sampleRate ?: TidalDash.sampleRate(manifest) ?: TidalDash.DEFAULT_RATE
-                val depth = rep.bitDepth ?: TidalDash.bitDepth(manifest, rate) ?: if (rate > 48000) 24 else 16
+                val rate = rep.sampleRate
+                val depth = rep.bitDepth ?: rate?.takeIf { it <= 48000 }?.let { 16 }
                 TidalFound(
                     url = null,
                     xml = xml,
@@ -851,7 +914,7 @@ class TidalClient(
                     codec = "flac",
                     container = "dash",
                     manifest = "dash",
-                    label = "${rate / 1000} kHz · FLAC",
+                    label = flacLabel(rate, depth),
                     sampleRate = rate,
                     bitDepth = depth,
                     bitrate = rep.bandwidth?.toInt(),
@@ -860,8 +923,8 @@ class TidalClient(
                     audioMode = "STEREO",
                     audioModes = listOf("STEREO"),
                     atmos = false,
-                    audioQuality = granted?.takeIf { it.contains("LOSSLESS", true) }
-                        ?: if (rate > 48000) "HI_RES_LOSSLESS" else "LOSSLESS",
+                    audioQuality = flacQuality(rate, depth),
+                    representationId = rep.id.takeIf { it.isNotEmpty() },
                 )
             }
             TidalDash.CodecKind.EC3 -> TidalFound(
@@ -881,6 +944,7 @@ class TidalClient(
                 audioModes = listOf("DOLBY_ATMOS"),
                 atmos = true,
                 audioQuality = "DOLBY_ATMOS",
+                representationId = rep.id.takeIf { it.isNotEmpty() },
             )
             TidalDash.CodecKind.ALAC -> TidalFound(
                 url = null,
@@ -899,6 +963,7 @@ class TidalClient(
                 audioModes = listOf("STEREO"),
                 atmos = false,
                 audioQuality = granted,
+                representationId = rep.id.takeIf { it.isNotEmpty() },
             )
             TidalDash.CodecKind.AAC -> TidalFound(
                 url = null,
@@ -917,6 +982,7 @@ class TidalClient(
                 audioModes = listOf("STEREO"),
                 atmos = false,
                 audioQuality = granted,
+                representationId = rep.id.takeIf { it.isNotEmpty() },
             )
             else -> {
                 lastRefusal = "unsupported codec"
@@ -1092,6 +1158,7 @@ class TidalClient(
             audioModes = listOf("DOLBY_ATMOS"),
             atmos = true,
             audioQuality = "DOLBY_ATMOS",
+            representationId = rep.id.takeIf { it.isNotEmpty() },
         )
     }
 
@@ -1118,8 +1185,8 @@ class TidalClient(
             lastRefusal = "FLAC audio representation missing"
             return null
         }
-        val rate = rep.sampleRate ?: TidalDash.sampleRate(xml) ?: TidalDash.DEFAULT_RATE
-        val depth = rep.bitDepth ?: TidalDash.bitDepth(xml, rate) ?: if (rate > 48000) 24 else 16
+        val rate = rep.sampleRate
+        val depth = rep.bitDepth ?: rate?.takeIf { it <= 48000 }?.let { 16 }
         val prepared = TidalDash.prepare(xml, null).toByteArray(Charsets.UTF_8)
         return TidalFound(
             url = null,
@@ -1128,7 +1195,7 @@ class TidalClient(
             codec = "flac",
             container = "dash",
             manifest = "dash",
-            label = "${rate / 1000} kHz · FLAC",
+            label = flacLabel(rate, depth),
             sampleRate = rate,
             bitDepth = depth,
             bitrate = rep.bandwidth?.toInt(),
@@ -1137,7 +1204,8 @@ class TidalClient(
             audioMode = "STEREO",
             audioModes = listOf("STEREO"),
             atmos = false,
-            audioQuality = if (hires) "HI_RES_LOSSLESS" else "LOSSLESS",
+            audioQuality = flacQuality(rate, depth),
+            representationId = rep.id.takeIf { it.isNotEmpty() },
         )
     }
 
@@ -1151,6 +1219,8 @@ class TidalClient(
         private const val MAX_SEGMENT_BYTES = 96L * 1024 * 1024
         private const val ASSET_NOT_READY_ATTEMPTS: Int = 2
         private const val NO_ATMOS_CACHE_LIMIT: Int = 512
+        private const val MANIFEST_CACHE_LIMIT = 128
+        private val MANIFEST_TTL_NS = TimeUnit.SECONDS.toNanos(45)
         private const val TIDAL_IMAGE_BASE = "https://resources.tidal.com/images/"
         private const val ARTWORK_SIZE = "640x640"
         private val TIDAL_COVER_ID = Regex(
@@ -1169,6 +1239,19 @@ class TidalClient(
         internal fun baseSteps(quality: Quality): List<String> =
             RUNGS[quality] ?: RUNGS.getValue(Quality.HIRES)
 
+        private fun isHiResPcm(rate: Int?, depth: Int?): Boolean = (rate ?: 0) > 48000 || (depth ?: 0) > 16
+
+        private fun flacQuality(rate: Int?, depth: Int?): String =
+            if (isHiResPcm(rate, depth)) "HI_RES_LOSSLESS" else "LOSSLESS"
+
+        private fun flacLabel(rate: Int?, depth: Int?): String = when {
+            rate == 44100 && (depth == null || depth == 16) -> "CD · FLAC"
+            rate == null -> depth?.let { "$it-bit · FLAC" } ?: "FLAC"
+            rate % 1000 == 0 -> "${rate / 1000} kHz · FLAC"
+            depth != null && depth > 16 -> "$depth-bit / ${rate / 1000.0} kHz · FLAC"
+            else -> "${rate / 1000.0} kHz · FLAC"
+        }
+
         /**
          * Filters the chip's ladder by the track's own `audioModes`/`audioQuality`:
          * `STEREO`/`DOLBY_ATMOS` can serve lossy, `LOSSLESS`/`HIRES_LOSSLESS` mean FLAC
@@ -1181,9 +1264,10 @@ class TidalClient(
             val hires = "HIRES_LOSSLESS" in modes
             val stereo = "STEREO" in modes || "DOLBY_ATMOS" in modes || lossless ||
                 "HIGH" in modes || "LOW" in modes
+            if (!stereo) return base
             val steps = if (quality == Quality.HIRES || quality == Quality.LOSSLESS) {
                 when {
-                    hires -> listOf("HI_RES_LOSSLESS", "LOSSLESS")
+                    hires || (quality == Quality.HIRES && lossless) -> base
                     lossless -> listOf("LOSSLESS")
                     else -> listOf("HIGH", "LOW")
                 }
@@ -1192,7 +1276,7 @@ class TidalClient(
             }
             return steps.filter { step ->
                 when (step) {
-                    "HI_RES_LOSSLESS" -> hires
+                    "HI_RES_LOSSLESS" -> hires || (quality == Quality.HIRES && lossless)
                     "LOSSLESS" -> lossless
                     "HIGH", "LOW" -> stereo
                     else -> true

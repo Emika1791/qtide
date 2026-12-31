@@ -38,6 +38,7 @@ class Router(
     /** Session stats: the real delivered stream of every `/stream` is recorded here. */
     stats: ServerStats? = null,
     handlers: Handlers? = null,
+    tidalQualityFirst: () -> Boolean = { false },
 ) {
     private val prefix = "/$pathKey/"
 
@@ -55,6 +56,7 @@ class Router(
         explicitPolicy = explicitPolicy ?: { ExplicitPolicy.DEFAULT },
         fillLogger = fillLogger,
         stats = stats,
+        tidalQualityFirst = tidalQualityFirst,
     )
 
     fun handle(req: HttpRequest): HttpResponse {
