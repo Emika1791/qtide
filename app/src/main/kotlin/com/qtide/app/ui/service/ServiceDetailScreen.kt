@@ -86,7 +86,6 @@ import com.qtide.app.ui.components.BrandTile
 import com.qtide.app.ui.components.CenteredContent
 import com.qtide.app.ui.components.ConfirmDialog
 import com.qtide.app.ui.components.ExpressiveTopBar
-import com.qtide.app.ui.components.GhostLetter
 import com.qtide.app.ui.components.QtideScaffold
 import com.qtide.app.ui.components.QtideSnackbarHost
 import com.qtide.app.ui.components.QualityGlyph
@@ -316,17 +315,6 @@ private fun DetailCover(
                 )
             },
     ) {
-        Box(modifier = Modifier.matchParentSize()) {
-            GhostLetter(
-                letter = glyph.stageLetter,
-                color = roles.ink,
-                fontSize = 190.dp,
-                alpha = 0.2f,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .offset(x = 12.dp, y = (-32).dp),
-            )
-        }
         Column(
             modifier = Modifier
                 .fillMaxWidth()

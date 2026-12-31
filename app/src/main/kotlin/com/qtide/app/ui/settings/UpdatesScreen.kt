@@ -94,6 +94,7 @@ fun UpdatesScreen(onBack: () -> Unit) {
     val state by container.updates.state.collectAsStateWithLifecycle()
     val revision by settings.revision.collectAsStateWithLifecycle()
     val autoCheck = remember(revision) { settings.updateAutoCheck }
+    val includePrereleases = remember(revision) { settings.updateIncludePrereleases }
     val now = rememberNow(30_000L)
     val snackbarHostState = remember { SnackbarHostState() }
     val copyAction = rememberCopyAction(snackbarHostState)
@@ -160,6 +161,34 @@ fun UpdatesScreen(onBack: () -> Unit) {
         ) {
             UpdateHero(state = state, versionCode = versionCode)
 
+            if (info?.prerelease == true) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 10.dp),
+                    shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.errorContainer,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        SymbolIcon(
+                            iconRes = R.drawable.ic_symbol_warning,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                            size = 20.dp,
+                        )
+                        Text(
+                            text = stringResource(R.string.updates_prerelease_warning),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                    }
+                }
+            }
+
             EmphasizedCard(
                 modifier = Modifier.padding(top = 12.dp),
                 tone = EmphasizedTone.PRIMARY,
@@ -219,6 +248,19 @@ fun UpdatesScreen(onBack: () -> Unit) {
                         onCheckedChange = { enabled ->
                             settings.updateAutoCheck = enabled
                             if (enabled) container.updates.autoCheckIfDue()
+                        },
+                        modifier = Modifier.padding(horizontal = 10.dp),
+                    )
+                    QtideDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                    SwitchRow(
+                        title = stringResource(R.string.updates_prerelease_title),
+                        supporting = stringResource(R.string.updates_prerelease_support),
+                        checked = includePrereleases,
+                        onCheckedChange = { enabled ->
+                            settings.updateIncludePrereleases = enabled
+                            // Refresh immediately so enabling shows a pre-release and
+                            // disabling drops it in favour of the latest stable release.
+                            container.updates.check()
                         },
                         modifier = Modifier.padding(horizontal = 10.dp),
                     )

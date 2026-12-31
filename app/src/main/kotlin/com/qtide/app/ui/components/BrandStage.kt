@@ -49,7 +49,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -144,33 +143,6 @@ internal fun Modifier.stageBackground(
             strokeWidth = stroke,
         )
     }
-}
-
-/**
- * Giant ghost letter behind the stage tile: extra bold, tight tracking, 0.78 line height,
- * painted in [color] at [alpha]. [fontSize] is a dp-equivalent size (not font-scale scaled).
- */
-@Composable
-internal fun GhostLetter(
-    letter: Char,
-    color: Color,
-    fontSize: Dp,
-    alpha: Float,
-    modifier: Modifier = Modifier,
-) {
-    val density = LocalDensity.current
-    val sizeSp = with(density) { fontSize.toSp() }
-    Text(
-        text = letter.toString(),
-        color = color.copy(alpha = alpha),
-        fontWeight = FontWeight(800),
-        fontSize = sizeSp,
-        lineHeight = with(density) { (fontSize * 0.78f).toSp() },
-        letterSpacing = (-0.06 * sizeSp.value).sp,
-        maxLines = 1,
-        softWrap = false,
-        modifier = modifier,
-    )
 }
 
 /** Brand tile on a stage: rounded tile with the brand-tinted drop shadow and top highlight. */
@@ -499,15 +471,6 @@ internal fun BrandStageWideCard(
                 .stageBackground(roles = roles, scheme = scheme, invite = false, divider = true),
             contentAlignment = Alignment.Center,
         ) {
-            GhostLetter(
-                letter = glyph.stageLetter,
-                color = roles.ink,
-                fontSize = 124.dp,
-                alpha = 0.24f,
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .offset(x = 22.dp, y = 26.dp),
-            )
             StageTile(glyph = glyph, roles = roles, size = 56.dp, corner = 16.dp)
         }
         Column(
@@ -641,15 +604,6 @@ internal fun BrandStageCompactCard(
                     .height(64.dp)
                     .stageBackground(roles = roles, scheme = scheme, invite = false, divider = false),
             ) {
-                GhostLetter(
-                    letter = glyph.stageLetter,
-                    color = roles.ink,
-                    fontSize = 92.dp,
-                    alpha = 0.20f,
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .offset(x = (-6).dp, y = 18.dp),
-                )
                 StageTile(
                     glyph = glyph,
                     roles = roles,
@@ -770,15 +724,6 @@ internal fun BrandStageInviteCard(
                     .height(64.dp)
                     .stageBackground(roles = roles, scheme = scheme, invite = true, divider = false),
             ) {
-                GhostLetter(
-                    letter = glyph.stageLetter,
-                    color = roles.ink,
-                    fontSize = 92.dp,
-                    alpha = 0.12f,
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .offset(x = (-6).dp, y = 18.dp),
-                )
                 StageTile(
                     glyph = glyph,
                     roles = roles,

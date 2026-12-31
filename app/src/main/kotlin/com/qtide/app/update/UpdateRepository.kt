@@ -27,6 +27,8 @@ data class UpdateInfo(
     val notes: String,
     val htmlUrl: String,
     val apk: ReleaseAsset?,
+    /** True when this release is flagged as a pre-release on GitHub. */
+    val prerelease: Boolean = false,
 )
 
 /** Result of asking GitHub for the latest release. */
@@ -38,29 +40,46 @@ sealed interface LatestRelease {
 }
 
 /**
- * Reads the latest GitHub release of `ggottes/qtide` through the Releases API. Releases carry
- * a universal APK and an arm64-v8a split; the universal asset is preferred because it installs
- * on every device. A 404 → [LatestRelease.NotFound], shown as a friendly "Could not check for
- * updates" state (never retried automatically).
+ * Reads the latest GitHub release of `ggottes/qtide` through the Releases API. Stable builds use
+ * `/releases/latest`; when the user opts into pre-releases the full `/releases` list is scanned
+ * and the highest non-draft version (including pre-releases) wins. Releases carry a universal
+ * APK and an arm64-v8a split; the universal asset is preferred because it installs on every
+ * device. A 404 → [LatestRelease.NotFound].
  */
 class UpdateRepository(
     private val http: HttpClient,
     private val repo: String = DEFAULT_REPO,
 ) {
-    /** Fetches and parses the latest release; throws [IOException] on network/server errors. */
-    fun latest(): LatestRelease {
-        val url = "https://api.github.com/repos/$repo/releases/latest"
-        val result = http.get(
-            url,
-            headers = mapOf(
-                "Accept" to "application/vnd.github+json",
-                "X-GitHub-Api-Version" to "2022-11-28",
-            ),
+    /**
+     * Fetches and parses the latest release; throws [IOException] on network/server errors.
+     * [includePrereleases] is the explicit opt-in from Settings → Updates.
+     */
+    fun latest(includePrereleases: Boolean = false): LatestRelease {
+        val headers = mapOf(
+            "Accept" to "application/vnd.github+json",
+            "X-GitHub-Api-Version" to "2022-11-28",
         )
+        if (!includePrereleases) {
+            val url = "https://api.github.com/repos/$repo/releases/latest"
+            val result = http.get(url, headers)
+            if (result.status == 404) return LatestRelease.NotFound
+            if (result.status != 200) throw IOException("GitHub API answered ${result.status}")
+            val info = parseRelease(result.bodyText()) ?: return LatestRelease.NotFound
+            return LatestRelease.Found(info)
+        }
+        val url = "https://api.github.com/repos/$repo/releases?per_page=30"
+        val result = http.get(url, headers)
         if (result.status == 404) return LatestRelease.NotFound
         if (result.status != 200) throw IOException("GitHub API answered ${result.status}")
-        val info = parseRelease(result.bodyText()) ?: return LatestRelease.NotFound
-        return LatestRelease.Found(info)
+        val releases = runCatching {
+            QtideJson.parseToJsonElement(result.bodyText()) as? JsonArray
+        }.getOrNull() ?: return LatestRelease.NotFound
+        val parsed = releases.mapNotNull { element ->
+            (element as? JsonObject)?.let { parseReleaseObject(it, allowPrerelease = true) }
+        }
+        val newest = parsed.maxWithOrNull { a, b -> compareVersions(a.version, b.version) }
+            ?: return LatestRelease.NotFound
+        return LatestRelease.Found(newest)
     }
 
     companion object {
@@ -69,11 +88,19 @@ class UpdateRepository(
 
         private val TAG_VERSION = Regex("^[vV]?(\\d+(?:\\.\\d+)*)")
 
-        /** Parses a GitHub release JSON object; null for drafts, pre-releases and bad payloads. */
-        fun parseRelease(body: String): UpdateInfo? {
+        /**
+         * Parses a GitHub release JSON object; null for drafts, for pre-releases unless
+         * [allowPrerelease] is true, and for bad payloads.
+         */
+        fun parseRelease(body: String, allowPrerelease: Boolean = false): UpdateInfo? {
             val root = runCatching { QtideJson.parseToJsonElement(body).jsonObject }.getOrNull() ?: return null
+            return parseReleaseObject(root, allowPrerelease)
+        }
+
+        private fun parseReleaseObject(root: JsonObject, allowPrerelease: Boolean): UpdateInfo? {
             if (root["draft"]?.jsonPrimitive?.booleanOrNull == true) return null
-            if (root["prerelease"]?.jsonPrimitive?.booleanOrNull == true) return null
+            val isPrerelease = root["prerelease"]?.jsonPrimitive?.booleanOrNull == true
+            if (isPrerelease && !allowPrerelease) return null
             val tag = root["tag_name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
             val version = normalizeVersion(tag) ?: return null
             val assets = (root["assets"] as? JsonArray).orEmpty()
@@ -103,6 +130,7 @@ class UpdateRepository(
                 notes = root["body"]?.jsonPrimitive?.contentOrNull.orEmpty().trim(),
                 htmlUrl = htmlUrl,
                 apk = apk,
+                prerelease = isPrerelease,
             )
         }
 

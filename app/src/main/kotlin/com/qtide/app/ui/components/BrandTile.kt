@@ -45,15 +45,6 @@ enum class BrandGlyph(
     AMAZON(letter = 'A'),
     ;
 
-    /** Letter shown on the stage (ghost letter, mini tile): the tile letter or the name's first. */
-    val stageLetter: Char
-        get() = letter ?: when (this) {
-            MOCHY -> 'M'
-            BITCHORD -> 'B'
-            LASTWAVE -> 'L'
-            else -> 'Q'
-        }
-
     companion object {
         fun of(service: Service): BrandGlyph = when (service) {
             Service.DEEZER -> DEEZER

@@ -19,7 +19,7 @@ import kotlinx.coroutines.launch
  * the back stack.
  */
 internal class DiagnosticsViewModel(app: Application) : AndroidViewModel(app) {
-    val results = mutableStateListOf<String>()
+    val results = mutableStateListOf<DiagResult>()
 
     var runningTest by mutableStateOf<DiagTest?>(null)
         private set
@@ -41,7 +41,7 @@ internal class DiagnosticsViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 val outcome = executeTest(getApplication(), test, base, trackIds)
                 trackIds = trackIds + outcome.trackIds
-                results.addAll(outcome.lines)
+                results.add(DiagResult(test, outcome.lines, outcome.level, outcome.durationMs))
             } finally {
                 runningTest = null
             }
@@ -61,7 +61,7 @@ internal class DiagnosticsViewModel(app: Application) : AndroidViewModel(app) {
                     runningTest = test
                     val outcome = executeTest(getApplication(), test, base, trackIds)
                     trackIds = trackIds + outcome.trackIds
-                    results.addAll(outcome.lines)
+                    results.add(DiagResult(test, outcome.lines, outcome.level, outcome.durationMs))
                     runAllDone += 1
                 }
             } finally {

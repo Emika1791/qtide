@@ -7,7 +7,6 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.StartOffset
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -55,7 +54,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -103,7 +101,6 @@ import com.qtide.app.ui.components.BrandPressEasing
 import com.qtide.app.ui.components.BrandTile
 import com.qtide.app.ui.components.CenteredContent
 import com.qtide.app.ui.components.ExpressiveTopBar
-import com.qtide.app.ui.components.GhostLetter
 import com.qtide.app.ui.components.MiniBrandTile
 import com.qtide.app.ui.components.QualityGlyph
 import com.qtide.app.ui.components.QualityQTag
@@ -185,21 +182,18 @@ fun HomeScreen(
     val installFailedMsg = stringResource(R.string.updates_installer_failed)
     val openFailedMsg = stringResource(R.string.connections_open_failed)
 
-    val dismissedVersion = remember(settingsRevision) { viewModel.settings.updateDismissedVersion }
-    val updateCard = HomeUpdateCards.model(updateState, dismissedVersion)
+    val updateCard = HomeUpdateCards.model(updateState)
     var canInstall by remember { mutableStateOf(viewModel.canInstallUpdate()) }
-    // Bottom sheet dismissal per update state: "Later", a swipe or the details action hide
-    // the sheet for that version/state; a state change (e.g. download finished) shows it again.
-    var hiddenUpdateKey by rememberSaveable { mutableStateOf<String?>(null) }
+    // Session-only "Later" dismissal, keyed with the check time: a fresh foreground check
+    // (app restart / return to the app) or a state change (e.g. download finished) reopens it.
+    var hiddenUpdateKey by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
         viewModel.refresh()
-        viewModel.autoCheckUpdatesIfDue()
     }
 
     LifecycleResumeEffect(Unit) {
         canInstall = viewModel.canInstallUpdate()
-        viewModel.autoCheckUpdatesIfDue()
         onPauseOrDispose { }
     }
 
@@ -290,14 +284,10 @@ fun HomeScreen(
     }
 
     val card = updateCard
-    val cardKey = card?.let { "${it.version}:${it.kind}" }
+    val checkStamp = (updateState as? UpdateState.Available)?.checkedAt ?: 0L
+    val cardKey = card?.let { "${it.version}:${it.kind}:$checkStamp" }
     if (card != null && cardKey != hiddenUpdateKey) {
-        val hideSheet: (Boolean) -> Unit = { persistLater ->
-            hiddenUpdateKey = cardKey
-            if (persistLater && (card.kind == HomeUpdateKind.AVAILABLE || card.kind == HomeUpdateKind.FAILED)) {
-                viewModel.dismissUpdate(card.version)
-            }
-        }
+        val hideSheet: () -> Unit = { hiddenUpdateKey = cardKey }
         val info = when (val s = updateState) {
             is UpdateState.Available -> s.info
             is UpdateState.Downloading -> s.info
@@ -309,16 +299,17 @@ fun HomeScreen(
             model = card,
             notes = info?.notes.orEmpty(),
             htmlUrl = info?.htmlUrl,
+            isPrerelease = info?.prerelease == true,
             canInstall = canInstall,
             onDownload = { viewModel.downloadUpdate() },
             onCancel = { viewModel.cancelUpdate() },
             onInstall = { if (!viewModel.installUpdate()) copyAction.showMessage(installFailedMsg) },
             onOpenSettings = { viewModel.openInstallSettings() },
             onOpenLink = { url -> openExternal(url) },
-            onLater = { hideSheet(true) },
-            onDismiss = { hideSheet(true) },
+            onLater = { hideSheet() },
+            onDismiss = { hideSheet() },
             onDetails = {
-                hideSheet(false)
+                hideSheet()
                 onOpenUpdates()
             },
         )
@@ -400,7 +391,6 @@ private fun HomeChip(
     }
 }
 
-private val HeroPingEasing = CubicBezierEasing(0.2f, 0.7f, 0.3f, 1f)
 
 /**
  * The Ink Plate hero: one card whose plate colour and corners follow the server state, with
@@ -527,23 +517,19 @@ private fun ServerHero(
             },
     ) {
         Box(modifier = Modifier.fillMaxWidth()) {
-            HeroDeco(
-                ink = ink,
-                starting = state == HeroState.STARTING,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .offset(x = 14.dp, y = 29.dp)
-                    .size(124.dp),
-            )
-            GhostLetter(
-                letter = 'Q',
-                color = ink,
-                fontSize = 176.dp,
-                alpha = 0.075f,
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .offset(x = 10.dp, y = 18.dp),
-            )
+            if (detail != null || selectedTargets.isNotEmpty() || lanNotice != null || lanAddress != null) {
+                // Quiet Qtide logo watermark tucked under the address chip instead of the old
+                // ghost "Q" + concentric-circle decoration.
+                Icon(
+                    painter = painterResource(R.drawable.ic_brand_qtide),
+                    contentDescription = null,
+                    tint = ink.copy(alpha = 0.09f),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = (-14).dp, y = 52.dp)
+                        .size(78.dp),
+                )
+            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -877,55 +863,6 @@ private fun IpCopyChip(
                 tint = circleFg,
                 modifier = Modifier.size(13.dp),
             )
-        }
-    }
-}
-
-/** Three concentric rings + center dot of the plate; they ping outward while starting. */
-@Composable
-private fun HeroDeco(
-    ink: Color,
-    starting: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    if (starting) {
-        val transition = rememberInfiniteTransition(label = "heroPing")
-        val progress = List(3) { index ->
-            transition.animateFloat(
-                initialValue = 0f,
-                targetValue = 1f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(1900, easing = HeroPingEasing),
-                    repeatMode = RepeatMode.Restart,
-                    initialStartOffset = StartOffset(index * 280),
-                ),
-                label = "heroPing$index",
-            )
-        }
-        Canvas(modifier = modifier) {
-            val stroke = 1.6.dp.toPx()
-            val base = size.minDimension / 2f - stroke / 2f
-            val insets = floatArrayOf(0f, 21.dp.toPx(), 42.dp.toPx())
-            for (i in 0 until 3) {
-                val t = progress[i].value
-                val scale = 0.7f + (1.24f - 0.7f) * t
-                val radius = (base - insets[i]) * scale
-                if (radius > 0f) {
-                    drawCircle(color = ink.copy(alpha = 0.42f * (1f - t)), radius = radius, style = Stroke(width = stroke))
-                }
-            }
-            drawCircle(color = ink.copy(alpha = 0.24f), radius = 4.dp.toPx())
-        }
-    } else {
-        Canvas(modifier = modifier) {
-            val stroke = 1.6.dp.toPx()
-            val base = size.minDimension / 2f - stroke / 2f
-            val insets = floatArrayOf(0f, 21.dp.toPx(), 42.dp.toPx())
-            val alphas = floatArrayOf(0.22f, 0.12f, 0.07f)
-            for (i in 0 until 3) {
-                drawCircle(color = ink.copy(alpha = alphas[i]), radius = base - insets[i], style = Stroke(width = stroke))
-            }
-            drawCircle(color = ink.copy(alpha = 0.24f), radius = 4.dp.toPx())
         }
     }
 }
@@ -1352,6 +1289,7 @@ private fun HomeUpdateSheet(
     model: HomeUpdateCardModel,
     notes: String,
     htmlUrl: String?,
+    isPrerelease: Boolean,
     canInstall: Boolean,
     onDownload: () -> Unit,
     onCancel: () -> Unit,
@@ -1486,6 +1424,28 @@ private fun HomeUpdateSheet(
                             )
                         }
                     }
+                }
+            }
+
+            if (isPrerelease) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 18.dp, end = 18.dp, top = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_symbol_warning),
+                        contentDescription = null,
+                        tint = scheme.error,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.updates_prerelease_warning),
+                        color = scheme.error,
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight(600)),
+                    )
                 }
             }
 

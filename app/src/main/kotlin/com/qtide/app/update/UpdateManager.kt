@@ -92,27 +92,25 @@ class UpdateManager(
     }
 
     /**
-     * Silent automatic check: runs at launch when enabled and the last check is at least 24 h
-     * old. Never retries on failure and does nothing once a state exists.
+     * Foreground automatic check: runs on every cold start and every return to the app when
+     * automatic checks are enabled (no 24-hour gap). A check that finds nothing new keeps the
+     * old state while in flight and then publishes the result; a download or a downloaded APK
+     * is never disturbed.
      */
     fun autoCheckIfDue() {
-        if (!settings.updateAutoCheck) return
-        if (_state.value !is UpdateState.Idle) return
-        val last = settings.updateLastCheck
-        if (last > 0L && now() - last < AUTO_CHECK_INTERVAL_MS) return
-        startCheck()
+        val current = _state.value
+        if (!UpdateCheckPolicy.shouldCheck(settings.updateAutoCheck, current)) return
+        if (checkJob?.isActive == true) return
+        startCheck(showChecking = current is UpdateState.Idle)
     }
 
     /** Manual check from the Updates card ("Check for updates" / "Try again"). */
     fun check() {
         val current = _state.value
-        if (current is UpdateState.Checking ||
-            current is UpdateState.Downloading ||
-            current is UpdateState.Downloaded
-        ) {
+        if (UpdateCheckPolicy.shouldCheck(true, current).not()) {
             return
         }
-        startCheck()
+        startCheck(showChecking = true)
     }
 
     /** Starts (or retries) the streaming download of the available APK. */
@@ -242,17 +240,25 @@ class UpdateManager(
         appContext.startActivity(intent)
     }.isSuccess
 
-    private fun startCheck() {
+    private fun startCheck(showChecking: Boolean) {
         if (checkJob?.isActive == true) return
-        _state.value = UpdateState.Checking
+        val stateBefore = _state.value
+        if (showChecking) _state.value = UpdateState.Checking
         checkJob = scope.launch {
             val checkedAt = now()
-            val result = runCatching { repository.latest() }
+            val result = runCatching {
+                repository.latest(includePrereleases = settings.updateIncludePrereleases)
+            }
             settings.updateLastCheck = checkedAt
+            // A download started while the check was in flight owns the state; never clobber it.
+            val current = _state.value
+            if (current is UpdateState.Downloading || current is UpdateState.Downloaded) return@launch
+            val keepKnown = UpdateCheckPolicy.keepsKnownUpdateOnFailure(showChecking, stateBefore)
             result.fold(
                 onSuccess = { latest ->
                     _state.value = when (latest) {
-                        LatestRelease.NotFound -> UpdateState.CheckFailed(checkedAt)
+                        LatestRelease.NotFound ->
+                            if (keepKnown) stateBefore else UpdateState.CheckFailed(checkedAt)
                         is LatestRelease.Found -> {
                             val info = latest.info
                             if (info.apk != null && UpdateRepository.isNewer(info.version, currentVersion)) {
@@ -263,7 +269,9 @@ class UpdateManager(
                         }
                     }
                 },
-                onFailure = { _state.value = UpdateState.CheckFailed(checkedAt) },
+                onFailure = {
+                    if (!keepKnown) _state.value = UpdateState.CheckFailed(checkedAt)
+                },
             )
         }
     }
@@ -302,6 +310,5 @@ class UpdateManager(
         const val UPDATES_DIR = "updates"
         const val APK_MIME = "application/vnd.android.package-archive"
         const val PROGRESS_INTERVAL_MS = 80L
-        const val AUTO_CHECK_INTERVAL_MS = 24L * 60L * 60L * 1000L
     }
 }

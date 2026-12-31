@@ -3,6 +3,36 @@
 All notable changes are listed in this file. The version number is kept in sync between
 `app/build.gradle.kts` (`versionName`) and `core/.../util/Version.kt` (`QtideVersion.MANIFEST`).
 
+## 1.7.5 - 31.12.2026 (pre-release)
+
+Version `1.7.5` / `versionCode 31` (`app/build.gradle.kts`, `QtideVersion.MANIFEST`,
+`HttpClient.USER_AGENT`).
+
+- **Update check on every launch and resume:** the automatic check no longer waits 24 hours and
+  no longer stops after the first result in a process. `MainActivity.onStart` triggers it on
+  cold starts and whenever the app returns to the foreground; a silent check keeps the current
+  update state while in flight so an open sheet does not flicker, and never touches a running
+  download or a ready-to-install APK.
+- **Update sheet opens again:** **Later** is now session-only (the legacy
+  `settings.updateDismissedVersion` value is ignored) and the sheet is keyed by the check time,
+  so a fresh foreground check reopens it whenever an update is still available.
+- **Pre-release opt-in:** Settings → Updates has a **Pre-release updates** switch (off by
+  default) with a note that installing pre-releases is not recommended. When enabled,
+  `UpdateRepository` scans `/releases?per_page=30` and picks the highest non-draft version
+  including pre-releases; the Updates page and the Home sheet show a pre-release warning banner.
+  Toggling the switch runs a check immediately.
+- **Cleaner brand surfaces:** the oversized ghost letters that were clipped on service cards
+  (Services, Add-ons, service detail) are removed, leaving the brand wash + tile; the Home
+  server plate now uses a faint Qtide logo mark instead of the ghost "Q" and concentric-ring
+  decoration under the address chip.
+- **Diagnostics: Appel Music and Amazin Music + clearer results:** the Diagnostics page now has
+  Search/Stream tests for Appel Music and Amazin Music (19 tests in total, 8 sources), reporting
+  the resolved format/codec/quality/Atmos/sample rate/bit depth and a dedicated "not signed in"
+  line instead of a raw 404. Every test result is now its own block with an OK/WARN/FAIL status,
+  duration and pass/warning/fail counters; a new **Accounts** section shows each service's
+  connection and verification state; **Run all** shows a progress bar; and a standalone Stream
+  tap runs the matching Search automatically when no track id is cached.
+
 ## 1.7.4 - 31.12.2026 (pre-release)
 
 Version `1.7.4` / `versionCode 30` (`app/build.gradle.kts`, `QtideVersion.MANIFEST`,

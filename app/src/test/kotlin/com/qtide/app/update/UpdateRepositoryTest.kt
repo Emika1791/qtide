@@ -105,6 +105,43 @@ class UpdateRepositoryTest {
         assertNull(UpdateRepository.parseRelease(releaseJson.replace("\"prerelease\": false", "\"prerelease\": true")))
         assertNull(UpdateRepository.parseRelease("not json"))
         assertNull(UpdateRepository.parseRelease("{\"tag_name\":\"nightly\",\"assets\":[]}"))
+        // Opt-in keeps pre-releases (flagged) but still drops drafts.
+        val pre = UpdateRepository.parseRelease(
+            releaseJson.replace("\"prerelease\": false", "\"prerelease\": true"),
+            allowPrerelease = true,
+        )
+        assertEquals("1.4.0", pre?.version)
+        assertTrue(pre?.prerelease == true)
+        assertNull(
+            UpdateRepository.parseRelease(
+                releaseJson.replace("\"draft\": false", "\"draft\": true"),
+                allowPrerelease = true,
+            ),
+        )
+    }
+
+    @Test
+    fun prereleaseOptInScansTheReleaseListAndPicksTheHighestVersion() {
+        val list = """
+            [
+              $releaseJson,
+              {"tag_name":"v1.7.4","body":"Pre-release notes","draft":false,"prerelease":true,"assets":[{"name":"qtide_universal.apk","browser_download_url":"https://example.invalid/174.apk","size":100,"digest":"sha256:$sha"}]},
+              {"tag_name":"v1.8.0","body":"Draft","draft":true,"prerelease":false,"assets":[{"name":"qtide_universal.apk","browser_download_url":"https://example.invalid/180.apk","size":100}]}
+            ]
+        """.trimIndent()
+        val http = FakeHttp(200, list)
+        val result = UpdateRepository(http).latest(includePrereleases = true)
+        assertEquals("https://api.github.com/repos/ggottes/qtide/releases?per_page=30", http.lastUrl)
+        val info = (result as LatestRelease.Found).info
+        assertEquals("1.7.4", info.version)
+        assertEquals("Pre-release notes", info.notes)
+        assertTrue(info.prerelease)
+        assertEquals("qtide_universal.apk", info.apk?.name)
+        // Stable-only lookup still asks the dedicated latest-release endpoint.
+        val stableHttp = FakeHttp(200, releaseJson)
+        val stable = UpdateRepository(stableHttp).latest()
+        assertEquals("https://api.github.com/repos/ggottes/qtide/releases/latest", stableHttp.lastUrl)
+        assertFalse((stable as LatestRelease.Found).info.prerelease)
     }
 
     @Test

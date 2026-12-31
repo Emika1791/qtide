@@ -50,5 +50,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         ServerController.ensureStarted(this)
+        // Check on every cold start and every return to the app; the update sheet opens on Home.
+        (application as QtideApplication).container.updates.autoCheckIfDue()
     }
 }
