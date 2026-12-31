@@ -9,8 +9,10 @@ import java.math.BigInteger
 import java.net.URI
 import java.util.Locale
 import javax.xml.XMLConstants
+import javax.xml.parsers.DocumentBuilder
 import javax.xml.parsers.DocumentBuilderFactory
 import javax.xml.transform.OutputKeys
+import javax.xml.transform.Transformer
 import javax.xml.transform.TransformerFactory
 import javax.xml.transform.dom.DOMSource
 import javax.xml.transform.stream.StreamResult
@@ -76,6 +78,44 @@ object DashProxy {
     private val ADDRESSING = listOf("SegmentTemplate", "SegmentList", "SegmentBase")
     private val ISO_DURATION = Regex("^P(?:(\\d+)D)?(?:T(?:(\\d+)H)?(?:(\\d+)M)?(?:(\\d+(?:\\.\\d+)?)S)?)?$")
     private val TEMPLATE_TOKEN = Regex("^([A-Za-z]+)(%0?\\d+d)?$")
+
+    private val BUILDER_LOCAL: ThreadLocal<DocumentBuilder> = ThreadLocal.withInitial {
+        val factory = DocumentBuilderFactory.newInstance()
+        factory.isNamespaceAware = false
+        factory.isValidating = false
+        trySetFeature(factory, "http://apache.org/xml/features/disallow-doctype-decl", true)
+        trySetFeature(factory, "http://xml.org/sax/features/external-general-entities", false)
+        trySetFeature(factory, "http://xml.org/sax/features/external-parameter-entities", false)
+        trySetFeature(factory, "http://apache.org/xml/features/nonvalidating/load-external-dtd", false)
+        try {
+            factory.isXIncludeAware = false
+            factory.isExpandEntityReferences = false
+        } catch (_: Exception) {
+        }
+        factory.newDocumentBuilder().apply {
+            setEntityResolver { _, _ -> InputSource(ByteArrayInputStream(ByteArray(0))) }
+        }
+    }
+
+    private val TRANSFORMER_LOCAL: ThreadLocal<Transformer> = ThreadLocal.withInitial {
+        val factory = TransformerFactory.newInstance()
+        try {
+            factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true)
+        } catch (_: Exception) {
+        }
+        try {
+            factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "")
+        } catch (_: Exception) {
+        }
+        try {
+            factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_STYLESHEET, "")
+        } catch (_: Exception) {
+        }
+        factory.newTransformer().apply {
+            setOutputProperty(OutputKeys.ENCODING, "UTF-8")
+            setOutputProperty(OutputKeys.INDENT, "no")
+        }
+    }
 
     private class TimelineSeg(val time: Long, val duration: Long)
 
@@ -626,22 +666,12 @@ object DashProxy {
     }
 
     private fun parseSecurely(xml: ByteArray): Document? = try {
-        val factory = DocumentBuilderFactory.newInstance()
-        factory.isNamespaceAware = false
-        factory.isValidating = false
-        trySetFeature(factory, "http://apache.org/xml/features/disallow-doctype-decl", true)
-        trySetFeature(factory, "http://xml.org/sax/features/external-general-entities", false)
-        trySetFeature(factory, "http://xml.org/sax/features/external-parameter-entities", false)
-        trySetFeature(factory, "http://apache.org/xml/features/nonvalidating/load-external-dtd", false)
-        try {
-            factory.isXIncludeAware = false
-            factory.isExpandEntityReferences = false
-        } catch (_: Exception) {
-        }
-        val builder = factory.newDocumentBuilder()
+        val builder = BUILDER_LOCAL.get()
+        builder.reset()
         builder.setEntityResolver { _, _ -> InputSource(ByteArrayInputStream(ByteArray(0))) }
         builder.parse(InputSource(ByteArrayInputStream(xml)))
     } catch (_: Exception) {
+        BUILDER_LOCAL.remove()
         null
     }
 
@@ -653,26 +683,12 @@ object DashProxy {
     }
 
     private fun serialize(doc: Document): ByteArray? = try {
-        val factory = TransformerFactory.newInstance()
-        try {
-            factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true)
-        } catch (_: Exception) {
-        }
-        try {
-            factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "")
-        } catch (_: Exception) {
-        }
-        try {
-            factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_STYLESHEET, "")
-        } catch (_: Exception) {
-        }
-        val transformer = factory.newTransformer()
-        transformer.setOutputProperty(OutputKeys.ENCODING, "UTF-8")
-        transformer.setOutputProperty(OutputKeys.INDENT, "no")
+        val transformer = TRANSFORMER_LOCAL.get()
         val out = ByteArrayOutputStream()
         transformer.transform(DOMSource(doc), StreamResult(out))
         out.toByteArray()
     } catch (_: Exception) {
+        TRANSFORMER_LOCAL.remove()
         null
     }
 }
