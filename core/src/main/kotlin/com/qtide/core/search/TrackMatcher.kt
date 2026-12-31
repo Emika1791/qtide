@@ -2,7 +2,6 @@ package com.qtide.core.search
 
 import com.qtide.core.model.TrackCandidate
 import java.text.Normalizer
-import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
@@ -99,9 +98,6 @@ object TrackMatcher {
     private val INLINE_DEMO = Regex("""\bdemo\b""", RegexOption.IGNORE_CASE)
     private val INLINE_REMIX = Regex("""\b(remix|rmx)\b""", RegexOption.IGNORE_CASE)
     private val CLEAN_TOKEN = Regex("""\b(censored)\b""", RegexOption.IGNORE_CASE)
-    private val ATMOS_BRACKET = Regex("""[\(\[\{][^\)\]\}]*\b(atmos|dolby\s+atmos)\b[^\)\]\}]*[\)\]\}]""", RegexOption.IGNORE_CASE)
-    private val ATMOS_DASH_SUFFIX = Regex("""\s+[-–—]\s+[^\-–—]*\b(atmos|dolby\s+atmos)\b.*$""", RegexOption.IGNORE_CASE)
-    private val ATMOS_MARKER = Regex("""\b(dolby\s+)?atmos\b""", RegexOption.IGNORE_CASE)
 
     // ---- normalization ------------------------------------------------------
 
@@ -522,8 +518,10 @@ object TrackMatcher {
                 ) * variantPenalty
     }
 
-    fun score(query: ParsedQuery, track: TrackCandidate): Score {
-        val parsedTrack = parseTitle(track.title)
+    fun score(query: ParsedQuery, track: TrackCandidate): Score =
+        scoreWithParsed(query, track, parseTitle(track.title))
+
+    private fun scoreWithParsed(query: ParsedQuery, track: TrackCandidate, parsedTrack: ParsedTitle): Score {
         val title = titleSimilarity(query.title, parsedTrack)
         val artist = artistSimilarity(query, track)
         val feat = featSimilarity(query, track, parsedTrack)
@@ -565,108 +563,34 @@ object TrackMatcher {
     fun qualityRank(track: TrackCandidate): Long =
         (track.sampleRate ?: 0).toLong() * 1000L + (track.bitDepth ?: 0)
 
-    // ---- Tidal stereo/Atmos edition pairing -----------------------------------
-
-    /**
-     * Tidal ships Dolby Atmos as its own catalogue entry (a separate track ID, often a
-     * different ISRC or album edition) instead of a manifest option on the stereo ID.
-     * A stereo row and an Atmos row are twins when they share the same Atmos-neutral
-     * recording title and primary artist, last within 6 seconds of each other and agree on
-     * the explicit flag. Remixes/live versions keep their title tags and stay apart.
-     */
-    private fun atmosNeutralTitle(title: String): String {
-        var text = ATMOS_BRACKET.replace(title, " ")
-        text = ATMOS_DASH_SUFFIX.replace(text, " ")
-        text = ATMOS_MARKER.replace(text, " ")
-        return normalize(text)
-    }
-
-    /** True when [stereo] and [atmos] are the same recording, one stereo and one Dolby Atmos. */
-    internal fun isTidalAtmosTwin(stereo: TrackCandidate, atmos: TrackCandidate): Boolean {
-        if (stereo.atmos == true || atmos.atmos != true) return false
-        if (stereo.id == atmos.id) return false
-        val a = stereo.durationSec ?: return false
-        val b = atmos.durationSec ?: return false
-        if (abs(a - b) > 6.0) return false
-        if (stereo.explicit != null && atmos.explicit != null && stereo.explicit != atmos.explicit) return false
-        val artistA = normalizeArtist(stereo.artist)
-        val artistB = normalizeArtist(atmos.artist)
-        if (artistA.isEmpty() || artistA != artistB) return false
-        val titleA = atmosNeutralTitle(stereo.title)
-        val titleB = atmosNeutralTitle(atmos.title)
-        return titleA.isNotEmpty() && titleA == titleB
-    }
-
-    /** Best Atmos twin for [stereo] among [candidates]: same album first, then catalogue order. */
-    internal fun tidalAtmosTwin(stereo: TrackCandidate, candidates: List<TrackCandidate>): TrackCandidate? {
-        if (stereo.atmos == true) return null
-        val album = normalize(stereo.album.orEmpty())
-        return candidates.withIndex()
-            .filter { (_, candidate) -> isTidalAtmosTwin(stereo, candidate) }
-            .minWithOrNull(
-                compareBy<IndexedValue<TrackCandidate>> {
-                    val sameAlbum = album.isNotEmpty() && normalize(it.value.album.orEmpty()) == album
-                    if (sameAlbum) 0 else 1
-                }.thenBy { it.index },
-            )?.value
-    }
-
-    /** Pairs each stereo row with the Atmos twin it should upgrade to (stereo id → twin id). */
-    fun tidalAtmosTwinMap(tracks: List<TrackCandidate>): Map<String, String> {
-        val map = HashMap<String, String>()
-        for (stereo in tracks) {
-            if (stereo.atmos == true) continue
-            val twin = tidalAtmosTwin(stereo, tracks) ?: continue
-            map[stereo.id] = twin.id
+    /** Move a catalogue Hi-Res edition into the slot of the same stereo recording. */
+    internal fun preferTidalHiRes(tracks: List<TrackCandidate>): List<TrackCandidate> {
+        fun recordingKey(track: TrackCandidate): List<String>? {
+            val isrc = track.isrc?.trim()?.uppercase()?.takeIf { it.isNotEmpty() } ?: return null
+            val duration = track.durationSec ?: return null
+            val artist = normalizeArtist(track.artist).takeIf { it.isNotEmpty() } ?: return null
+            if (track.atmos == true) return null
+            return listOf(isrc, normalize(track.title), artist, duration.toString(), ExplicitEditions.editionOf(track).name)
         }
-        return map
-    }
 
-    /**
-     * Apple-style catalogue presentation for Tidal search (Atmos → Hi-Res → Lossless).
-     * Tidal keeps the Atmos mix under its own track ID, while every other service exposes it
-     * on the same ID as the stereo master. This keeps the stereo row's ID (so an `atmos=off`
-     * stream still resolves the stereo ladder) but labels the row with the Atmos twin's
-     * catalogue metadata, exactly like an Apple row: `audioQuality=DOLBY_ATMOS`,
-     * `format=eac3-joc`, `atmos=true`. Every separate Atmos copy of that recording is removed;
-     * stereo rows without a twin and Atmos-only rows keep their own metadata and position.
-     * Pair with [merge] afterwards to collapse duplicate editions kept apart for twin detection.
-     */
-    fun preferTidalAtmos(tracks: List<TrackCandidate>): List<TrackCandidate> {
-        if (tracks.size < 2) return tracks
-        val twinFor = HashMap<Int, TrackCandidate>()
-        val matchedAtmos = HashSet<String>()
+        val results = tracks.toMutableList()
+        val firstSlots = HashMap<List<String>, Int>()
         for ((index, track) in tracks.withIndex()) {
-            if (track.atmos == true) continue
-            val twin = tidalAtmosTwin(track, tracks) ?: continue
-            twinFor[index] = twin
+            val key = recordingKey(track) ?: continue
+            val first = firstSlots.getOrPut(key) { index }
+            if (first != index && track.hasTidalHiRes() && !results[first].hasTidalHiRes()) {
+                results[index] = results[first]
+                results[first] = track
+            }
         }
-        if (twinFor.isEmpty()) return tracks
-        // Drop every Atmos copy of a recording that a stereo row advertises, not only the chosen twin.
-        for (track in tracks) {
-            if (track.atmos != true) continue
-            if (tracks.any { it.atmos != true && isTidalAtmosTwin(it, track) }) matchedAtmos += track.id
-        }
-        val out = ArrayList<TrackCandidate>(tracks.size)
-        val seenIds = HashSet<String>()
-        for ((index, track) in tracks.withIndex()) {
-            val chosen = when {
-                track.atmos == true -> if (track.id in matchedAtmos) null else track
-                else -> {
-                    val twin = twinFor[index]
-                    if (twin == null) track else track.copy(
-                        format = "eac3-joc",
-                        audioQuality = "DOLBY_ATMOS",
-                        audioMode = "DOLBY_ATMOS",
-                        audioModes = listOf("DOLBY_ATMOS"),
-                        atmos = true,
-                    )
-                }
-            } ?: continue
-            if (seenIds.add(chosen.id)) out += chosen
-        }
-        return out
+        return results
     }
+
+    private fun TrackCandidate.hasTidalHiRes(): Boolean =
+        (listOfNotNull(audioQuality) + audioModes).any {
+            val tier = it.uppercase().replace("_", "")
+            tier == "HIRESLOSSLESS" || tier == "HIRES"
+        } || (bitDepth ?: 0) > 16 || (sampleRate ?: 0) > 48000
 
     /**
      * Dedupes merged upstream results by id, then by ISRC (when known), keeping the first row
@@ -727,8 +651,20 @@ object TrackMatcher {
     ): List<TrackCandidate> {
         if (tracks.isEmpty()) return tracks
         val parsed = parseQuery(query)
-        val filtered = filterWrongVariants(tracks, parsed)
-        val scored = filtered.mapIndexed { index, track -> Triple(index, track, score(parsed, track)) }
+        // Cache parseTitle once per track to avoid running regexes twice across filter & score.
+        val parsedTitles = ArrayList<ParsedTitle>(tracks.size)
+        for (track in tracks) parsedTitles += parseTitle(track.title)
+        val queryTags = parsed.title.variantTags
+        val filteredIndices = if (tracks.size < 2) {
+            tracks.indices.toList()
+        } else {
+            val good = tracks.indices.filter { i -> parsedTitles[i].variantTags.all { it in queryTags } }
+            if (good.isEmpty()) tracks.indices.toList() else good
+        }
+        val scored = filteredIndices.mapIndexed { pos, origIdx ->
+            val track = tracks[origIdx]
+            Triple(pos, track, scoreWithParsed(parsed, track, parsedTitles[origIdx]))
+        }
         val sorted = scored.sortedWith(
             compareByDescending<Triple<Int, TrackCandidate, Score>> { it.third.total }
                 .thenByDescending { qualityRank(it.second) }
