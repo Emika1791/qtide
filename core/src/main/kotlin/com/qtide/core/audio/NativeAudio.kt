@@ -3,13 +3,15 @@ package com.qtide.core.audio
 import java.io.File
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
+import java.nio.ByteBuffer
 
 /**
  * Helpers for native single-file audio containers:
  *  - extracting FLAC STREAMINFO from a Tidal DASH fMP4 init segment (`dfLa` box) and
  *    building the `fLaC` + STREAMINFO header of a native FLAC file;
- *  - stripping the MP4/fMP4 boxes of an E-AC-3 track (Tidal DASH segments or Apple's
- *    faststart M4A) and keeping the raw `mdat` payloads (syncframes, JOC data preserved);
+ *  - stripping the MP4/fMP4 boxes of Apple's faststart E-AC-3 M4A for native downloads
+ *    and keeping the raw `mdat` payloads (syncframes, JOC data preserved);
+ *  - building the `sidx` seek index for Tidal's concatenated fMP4 (Atmos/ALAC/AAC);
  *  - reading the `alac` sample entry config (bit depth / sample rate) and the sample
  *    entry fourcc of an MP4 file;
  *  - sniffing the first bytes of a downloaded file (`fLaC`, ID3/MPEG sync, `ftyp`, E-AC-3).
@@ -170,6 +172,41 @@ object NativeAudio {
             pos += boxSize.toInt()
         }
         return out
+    }
+
+    /** True when [data] carries a complete top-level box of the given [type]. */
+    fun hasTopLevelBox(data: ByteArray, type: String): Boolean =
+        data.size >= 8 && topLevelBoxes(data).any { it.type == type }
+
+    /**
+     * Builds a version-0 `sidx` box (timescale 1000) with one media reference per DASH
+     * segment. Offsets are relative to the end of the box (`first_offset = 0`), so the
+     * index sits directly between `moov` and the first `moof`. Null when the segment sizes
+     * or durations are missing/mismatched or out of range.
+     */
+    fun buildSidx(segmentSizes: List<Long>, segmentDurationsMs: List<Long>): ByteArray? {
+        val count = segmentSizes.size
+        if (count == 0 || count > 0xffff || count != segmentDurationsMs.size) return null
+        if (segmentSizes.any { it <= 0L || it > 0x7fffffffL }) return null
+        if (segmentDurationsMs.any { it <= 0L || it > 0xffffffffL }) return null
+        val total = 32 + 12 * count
+        if (total < 0 || total > 0x7fffffff) return null
+        val buf = ByteBuffer.allocate(total)
+        buf.putInt(total)
+        buf.put('s'.code.toByte()).put('i'.code.toByte()).put('d'.code.toByte()).put('x'.code.toByte())
+        buf.putInt(0) // version 0, flags 0
+        buf.putInt(1) // reference_ID
+        buf.putInt(1000) // timescale: milliseconds
+        buf.putInt(0) // earliest_presentation_time
+        buf.putInt(0) // first_offset: references start right after this box
+        buf.putShort(0) // reserved
+        buf.putShort(count.toShort())
+        for (i in 0 until count) {
+            buf.putInt((segmentSizes[i] and 0x7fffffffL).toInt()) // reference_type 0 (media)
+            buf.putInt(segmentDurationsMs[i].toInt())
+            buf.putInt(0x90000000.toInt()) // starts_with_SAP=1, SAP_type=1, delta=0
+        }
+        return buf.array()
     }
 
     /** Total bytes of `mdat` payloads in a full segment/chunk. */

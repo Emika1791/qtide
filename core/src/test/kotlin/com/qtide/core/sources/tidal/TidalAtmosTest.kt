@@ -27,6 +27,11 @@ class TidalAtmosTest {
     private val flacXml = """<MPD><Period><AdaptationSet contentType="audio"><Representation id="FLAC_HIRES,96000,24" codecs="flac" audioSamplingRate="96000" bandwidth="4608000">""" +
         """<BaseURL>https://cdn.example/hires/</BaseURL><SegmentTemplate initialization="init.mp4" media="seg-${'$'}Number$.m4s" /></Representation></AdaptationSet></Period></MPD>"""
 
+    private val aacXml = """<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period><AdaptationSet contentType="audio" mimeType="audio/mp4">""" +
+        """<Representation id="aac" codecs="mp4a.40.2" audioSamplingRate="44100" bandwidth="320000">""" +
+        """<SegmentTemplate timescale="44100" initialization="https://audio.example/aac/init.mp4" media="https://audio.example/aac/${'$'}Number${'$'}.m4s" startNumber="1">""" +
+        """<SegmentTimeline><S d="44100" r="1"/></SegmentTimeline></SegmentTemplate></Representation></AdaptationSet></Period></MPD>"""
+
     private val atmosTrackJson = """{"id":123,"audioModes":["DOLBY_ATMOS"],"audioQuality":"LOW"}"""
 
     private val hiresTrackJson = """{"id":123,"audioModes":["HIRES_LOSSLESS","LOSSLESS","STEREO"],"audioQuality":"HI_RES_LOSSLESS"}"""
@@ -45,16 +50,20 @@ class TidalAtmosTest {
 
         assertEquals("eac3-joc", resolved.meta.format)
         assertEquals("eac3", resolved.meta.codec)
-        assertEquals("eac3", resolved.meta.container)
+        assertEquals("mp4", resolved.meta.container)
         assertEquals("none", resolved.meta.manifest)
-        assertEquals("audio/eac3", resolved.meta.contentType)
+        assertEquals("audio/mp4", resolved.meta.contentType)
+        assertEquals("m4a", resolved.meta.fileExtension)
         assertEquals(true, resolved.meta.atmos)
         assertEquals("DOLBY_ATMOS", resolved.meta.audioMode)
         assertEquals(listOf("DOLBY_ATMOS"), resolved.meta.audioModes)
         assertEquals("DOLBY_ATMOS", resolved.meta.audioQuality)
         assertEquals(48000, resolved.meta.sampleRate)
         assertTrue(resolved.meta.quality!!.contains("Dolby Atmos"))
-        assertTrue("DASH cache key must encode the native codec: ${resolved.cacheKey}", resolved.cacheKey.endsWith("-dash-eac3-atmos"))
+        assertTrue(
+            "DASH cache key must encode the MP4 container, codec and Atmos variant: ${resolved.cacheKey}",
+            resolved.cacheKey.endsWith("-dash-mp4-eac3-atmos"),
+        )
         assertFalse(resolved.meta.toString().contains("data:"))
 
         val open = openApiRequests(http).single()
@@ -66,6 +75,29 @@ class TidalAtmosTest {
         assertEquals("application/vnd.api+json", open.headers["Accept"])
         assertEquals(0, http.requests.count { it.url.contains("playbackinfopostpaywall") })
         assertEquals(5, http.requests.size)
+    }
+
+    @Test
+    fun stereoAndAtmosCacheKeysStayApartForTheSameTrack() {
+        val http = FakeTidalHttp()
+        enqueueSession(http)
+        http.enqueueJson(200, atmosTrackJson)
+        http.enqueueJson(200, openApiManifestJson(atmosXml))
+        val tidal = client(http)
+        val atmos = tidal.resolveStream("123", Quality.HIGH, atmosWanted = true) as ResolvedStream.Cached
+        assertEquals("mp4", atmos.meta.container)
+        assertTrue(atmos.cacheKey.endsWith("-dash-mp4-eac3-atmos"))
+
+        // Stereo AAC DASH on the same track/quality must use a different cache key.
+        http.enqueueJson(200, """{"id":123,"audioModes":["DOLBY_ATMOS","STEREO"],"audioQuality":"HIGH"}""")
+        http.enqueueJson(200, playbackDashJson(aacXml, audioQuality = "HIGH"))
+        http.enqueue(404, """{"error":"notFound"}""")
+        val stereo = tidal.resolveStream("123", Quality.HIGH, atmosWanted = false) as ResolvedStream.Cached
+        assertEquals("aac", stereo.meta.codec)
+        assertEquals("mp4", stereo.meta.container)
+        assertEquals("audio/mp4", stereo.meta.contentType)
+        assertTrue(stereo.cacheKey.endsWith("-dash-mp4-aac"))
+        assertFalse("stereo and Atmos fills must never share a cache entry", stereo.cacheKey == atmos.cacheKey)
     }
 
     @Test

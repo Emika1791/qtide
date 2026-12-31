@@ -8,7 +8,8 @@ package com.qtide.core.model
  * Native single-file formats:
  *  - FLAC → `.flac` / `audio/flac`
  *  - ALAC (MP4-based `.alac` container with an `alac` sample entry) → `.alac` / `audio/mp4`
- *  - E-AC-3 (incl. JOC / Dolby Atmos, raw elementary stream) → `.eac3` / `audio/eac3`
+ *  - E-AC-3 (incl. JOC / Dolby Atmos) raw elementary stream → `.eac3` / `audio/eac3`;
+ *    inside an MP4/fMP4 container (`audio/mp4`) → `.m4a` / `audio/mp4`
  *  - AC-3 → `.ac3` / `audio/ac3`
  *  - AAC in MP4 → `.m4a` / `audio/mp4`
  *  - MP3 → `.mp3` / `audio/mpeg`
@@ -41,7 +42,8 @@ object AudioFormat {
         return when (key) {
             "flac" -> "flac"
             "alac" -> "alac"
-            "eac3" -> "eac3"
+            // MP4/fMP4-wrapped E-AC-3 (Tidal Atmos) is an `.m4a`; raw elementary stream stays `.eac3`.
+            "eac3" -> if (mime?.contains("mp4", ignoreCase = true) == true) "m4a" else "eac3"
             "ac3" -> "ac3"
             "aac" -> "m4a"
             "mp3" -> "mp3"

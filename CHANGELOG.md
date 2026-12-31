@@ -3,6 +3,25 @@
 All notable changes are listed in this file. The version number is kept in sync between
 `app/build.gradle.kts` (`versionName`) and `core/.../util/Version.kt` (`QtideVersion.MANIFEST`).
 
+## 1.7.1 - 31.12.2026 (pre-release)
+
+Version `1.7.1` / `versionCode 27` (`app/build.gradle.kts`, `QtideVersion.MANIFEST`,
+`HttpClient.USER_AGENT`).
+
+- **Tydal Dolby Atmos as seekable fMP4:** E-AC-3/Atmos DASH answers are now assembled into
+  one fMP4 file (`.m4a`, `audio/mp4`): `ftyp` + `moov` with the original `dec3`/JOC
+  configuration, a synthesized `sidx` seek index, then the untouched `moof`/`mdat` segments.
+  Playback and downloads receive the same file and share one cache entry; no raw `.eac3` is
+  produced for Tydal.
+- **Cache and formats:** the Tydal DASH cache key now includes the MP4 container
+  (`-dash-mp4-eac3`, `-dash-mp4-eac3-atmos`), so legacy raw `.eac3` entries are never reused
+  and stereo/Atmos variants stay separate. `AudioFormat.extensionFor` returns `m4a` for
+  E-AC-3 inside `audio/mp4` while native `audio/eac3` keeps `.eac3` (Appel Music downloads
+  are unchanged).
+- **Docs and tests:** README, Help (EN/TR), `QualityTest`, `TidalAtmosTest` and
+  `TidalNativeFileTest` cover the fMP4 box layout, `sidx` fields, JOC bytes, route `.m4a`
+  headers, HEAD and multi-offset Range seeks.
+
 ## 1.7.0 - 31.12.2026
 
 Version `1.7.0` / `versionCode 26` (`app/build.gradle.kts`, `QtideVersion.MANIFEST`,

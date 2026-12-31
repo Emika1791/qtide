@@ -82,8 +82,8 @@
 - LastWave accepts loopback HTTP; if the connection still fails, check that Qtide's server is **Running** and copy the link again.
 
 ### Downloaded file has the wrong extension or format
-- Every cached file is served with its real extension and `Content-Type`: `.flac` for Deeza/Kobuz/Tydal FLAC and Hi-Res (Tydal DASH becomes one native FLAC) and for Amazin Music UHD/HD FLAC, `.eac3` for Tydal, Amazin Music and LastWave-download Appel Dolby Atmos, `.ac4` for Amazin Music 360 Reality Audio, `.alac` for LastWave-download Appel ALAC, `.m4a` for AAC / Appel and Amazin playback, `.mp3` for MP3.
-- Appel Music playback and BitChord/Mochy downloads get the seekable MP4/fMP4 `.m4a` wrapper; only an explicit LastWave download (`X-LW-Intent: download` or `LastWave-Downloader` user agent) gets native `.eac3` / `.alac`. Amazin Music playback gets a playable MP4 wrapper (`.m4a`, `audio/mp4`); downloads get the native file.
+- Every cached file is served with its real extension and `Content-Type`: `.flac` for Deeza/Kobuz/Tydal FLAC and Hi-Res (Tydal DASH becomes one native FLAC) and for Amazin Music UHD/HD FLAC, `.eac3` for Amazin Music and LastWave-download Appel Dolby Atmos, `.ac4` for Amazin Music 360 Reality Audio, `.alac` for LastWave-download Appel ALAC, `.m4a` for AAC, Tydal Dolby Atmos (fMP4) and Appel/Amazin playback, `.mp3` for MP3.
+- Appel Music playback and BitChord/Mochy downloads get the seekable MP4/fMP4 `.m4a` wrapper; only an explicit LastWave download (`X-LW-Intent: download` or `LastWave-Downloader` user agent) gets native `.eac3` / `.alac`. Tydal Dolby Atmos gets the same seekable MP4/fMP4 `.m4a` (`audio/mp4`) for playback and downloads alike; no raw `.eac3` is produced. Amazin Music playback gets a playable MP4 wrapper (`.m4a`, `audio/mp4`); downloads get the native file.
 - If Deeza grants MP3 instead of FLAC, the file is labelled and saved as `.mp3`, never as a broken `.flac`.
 
 ### Quality stays low / "Upgrading quality" disappears without an upgrade

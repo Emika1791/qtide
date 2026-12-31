@@ -388,11 +388,12 @@ class TidalClient(
         (codec == "flac" || codec == "alac") && isHiResPcm(sampleRate, bitDepth)
 
     /**
-     * DASH answers (Hi-Res FLAC, Dolby Atmos E-AC-3, ALAC/AAC) are delivered as a native
-     * single file through the audio cache: [cachedAudioFile] assembles the init + media
-     * segments into `.part` (FLAC frames behind a real `fLaC`+STREAMINFO header, raw
-     * E-AC-3 syncframes, or the concatenated fMP4 for ALAC/AAC). Progressive answers stay
-     * a passthrough proxy of the upstream URL.
+     * DASH answers (Hi-Res FLAC, Dolby Atmos E-AC-3, ALAC/AAC) are delivered as a single
+     * file through the audio cache: [cachedAudioFile] assembles the init + media segments
+     * into `.part` (FLAC frames behind a real `fLaC`+STREAMINFO header, or the concatenated
+     * fMP4 for E-AC-3/ALAC/AAC, optionally preceded by a synthetic `sidx` so players can
+     * seek). Playback and downloads share the same fMP4 answer; no raw `.eac3` is produced.
+     * Progressive answers stay a passthrough proxy of the upstream URL.
      */
     private fun resolvedFrom(trackId: String, quality: Quality, picked: TidalFound): ResolvedStream? {
         val meta = streamMetaFor(picked)
@@ -432,7 +433,8 @@ class TidalClient(
         }
         val (format, container, mime) = when (codec) {
             "flac" -> Triple("flac", "flac", "audio/flac")
-            "eac3" -> Triple(if (picked.atmos == true) "eac3-joc" else "eac3", "eac3", "audio/eac3")
+            // Tidal Atmos (E-AC-3 JOC) is always served as the DASH fMP4 container, never raw.
+            "eac3" -> Triple(if (picked.atmos == true) "eac3-joc" else "eac3", "mp4", "audio/mp4")
             "alac" -> Triple("alac", "mp4", "audio/mp4")
             else -> Triple("aac", "mp4", "audio/mp4")
         }
@@ -450,6 +452,7 @@ class TidalClient(
             audioModes = picked.audioModes,
             atmos = picked.atmos,
             audioQuality = picked.audioQuality,
+            fileExtension = if (codec == "eac3") "m4a" else null,
         )
     }
 
@@ -459,7 +462,10 @@ class TidalClient(
         val losslessVariant = if (codec == "flac" || codec == "alac") {
             "-${picked.sampleRate ?: 0}-${picked.bitDepth ?: 0}"
         } else ""
-        return "$base$losslessVariant-dash-$codec" + if (picked.atmos == true) "-atmos" else ""
+        // The container is part of the key: the old raw `.eac3` entries (`-dash-eac3-atmos`)
+        // must never be reused for the fMP4 answer, and stereo/Atmos variants stay apart.
+        val containerVariant = if (codec == "flac") "" else "-mp4"
+        return "$base$losslessVariant-dash$containerVariant-$codec" + if (picked.atmos == true) "-atmos" else ""
     }
 
     // ---- DASH → native single file (streaming-friendly cache fill) -------------
@@ -514,7 +520,8 @@ class TidalClient(
         try {
             when (meta.codec) {
                 "flac" -> assembleFlac(rep, target, ready)
-                "eac3" -> assembleEac3(rep, target, ready)
+                // E-AC-3/Atmos keeps its fMP4 envelope (moov/dec3 + moof/mdat) for playback
+                // and downloads alike, with a sidx index so players can seek.
                 else -> assembleFmp4(rep, target, ready)
             }
         } catch (e: Exception) {
@@ -602,32 +609,12 @@ class TidalClient(
         }
     }
 
-    private fun assembleEac3(rep: DashProxy.Representation, target: File, ready: File) {
-        val urls = rep.mediaUrls
-        if (urls.isEmpty()) throw ServiceException("upstream_error", 502)
-        val layouts = probeAll(urls)
-        FileOutputStream(target).use { out ->
-            if (layouts != null) {
-                writeReady(ready, layouts.sumOf { it.outputBytes })
-                for ((i, url) in urls.withIndex()) {
-                    val segment = fetchSegment(url)
-                    NativeAudio.writePayloads(segment, layouts[i], out)
-                    out.flush()
-                }
-            } else {
-                for (url in urls) {
-                    val segment = fetchSegment(url)
-                    for (range in NativeAudio.payloadRanges(segment)) {
-                        out.write(segment, range.first, range.last - range.first + 1)
-                    }
-                    out.flush()
-                }
-            }
-            out.flush()
-        }
-    }
-
-    /** ALAC/AAC DASH: init + media segments concatenated into one fMP4 file. */
+    /**
+     * E-AC-3/ALAC/AAC DASH: init (`ftyp` + `moov`, preserving `dec3`/JOC for Atmos) + media
+     * segments concatenated into one fMP4 file. A `sidx` box is inserted between `moov` and
+     * the first `moof` when the stream does not already carry one, so players (Media3) get
+     * a seek map instead of treating the file as unseekable.
+     */
     private fun assembleFmp4(rep: DashProxy.Representation, target: File, ready: File) {
         val urls = rep.mediaUrls
         if (urls.isEmpty()) throw ServiceException("upstream_error", 502)
@@ -636,7 +623,16 @@ class TidalClient(
         FileOutputStream(target).use { out ->
             out.write(init)
             if (layouts != null) {
-                writeReady(ready, init.size.toLong() + layouts.sumOf { it.totalBytes })
+                val sidx = if (NativeAudio.hasTopLevelBox(init, "sidx")) {
+                    null
+                } else {
+                    NativeAudio.buildSidx(
+                        segmentSizes = layouts.map { it.totalBytes },
+                        segmentDurationsMs = rep.segmentDurationsMs,
+                    )
+                }
+                if (sidx != null) out.write(sidx)
+                writeReady(ready, init.size.toLong() + (sidx?.size ?: 0) + layouts.sumOf { it.totalBytes })
                 for ((i, url) in urls.withIndex()) {
                     val segment = fetchSegment(url)
                     if (segment.size.toLong() != layouts[i].totalBytes) {

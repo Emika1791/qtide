@@ -59,6 +59,8 @@ object DashProxy {
         /** Total playable duration of the representation from the manifest (ms), when known. */
         val durationMs: Long? = null,
         val id: String = "",
+        /** Per-media-segment duration in ms (same order as [mediaUrls]) for sidx generation. */
+        val segmentDurationsMs: List<Long> = emptyList(),
     )
 
     private class Built(
@@ -66,6 +68,7 @@ object DashProxy {
         val initUrl: String?,
         val mediaUrls: List<String>,
         val durationMs: Long? = null,
+        val segmentDurationsMs: List<Long> = emptyList(),
     )
 
     private const val MAX_SEGMENTS_PER_REPRESENTATION = 4096
@@ -129,6 +132,7 @@ object DashProxy {
                         mediaUrls = generated.mediaUrls,
                         durationMs = generated.durationMs,
                         id = attr(rep, "id"),
+                        segmentDurationsMs = generated.segmentDurationsMs,
                     )
                 }
             }
@@ -270,7 +274,16 @@ object DashProxy {
             list.appendChild(su)
         }
         val timelineMs = segs.sumOf { it[2] }.let { if (timescale > 0) it * 1000L / timescale else 0L }
-        return Built(listOf(list), initUrl, mediaUrls, timelineMs.takeIf { it > 0 } ?: periodDurationMs)
+        val segmentDurationsMs = segs.map { seg ->
+            if (timescale > 0 && seg[2] > 0) maxOf(1L, (seg[2] * 1000L + timescale / 2) / timescale) else 0L
+        }
+        return Built(
+            listOf(list),
+            initUrl,
+            mediaUrls,
+            timelineMs.takeIf { it > 0 } ?: periodDurationMs,
+            segmentDurationsMs,
+        )
     }
 
     private fun rewriteList(
@@ -335,7 +348,12 @@ object DashProxy {
         val listMs = expanded?.sumOf { it.duration }
             ?.let { if (timescale > 0) it * 1000L / timescale else 0L }
             ?.takeIf { it > 0 }
-        return Built(listOf(list), initUrl, mediaUrls, listMs ?: periodDurationMs)
+        val rawDurations = expanded?.map { it.duration }
+            ?: duration?.let { d -> List(segmentEls.size) { d } }
+        val segmentDurationsMs = rawDurations?.map { d ->
+            if (timescale > 0 && d > 0) maxOf(1L, (d * 1000L + timescale / 2) / timescale) else 0L
+        }.orEmpty()
+        return Built(listOf(list), initUrl, mediaUrls, listMs ?: periodDurationMs, segmentDurationsMs)
     }
 
     private fun rewriteBase(

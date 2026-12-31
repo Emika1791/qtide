@@ -114,6 +114,12 @@ class QualityTest {
         assertEquals("aac", AudioFormat.codecKey("mha1"))
         assertEquals("aac", AudioFormat.codecKey("mhm1"))
         assertEquals("eac3", AudioFormat.codecKey("eac3-joc"))
+        // E-AC-3/Atmos inside MP4/fMP4 gets the `.m4a` suffix; the raw elementary stream stays `.eac3`.
+        assertEquals("m4a", AudioFormat.extensionFor("eac3", "audio/mp4"))
+        assertEquals("m4a", AudioFormat.extensionFor("eac3-joc", "audio/mp4"))
+        assertEquals("eac3", AudioFormat.extensionFor("eac3", "audio/eac3"))
+        assertEquals("eac3", AudioFormat.extensionFor("eac3-joc", "audio/eac3"))
+        assertEquals("audio/eac3", AudioFormat.mimeFor("eac3"))
         assertEquals("opus", AudioFormat.extensionFor("unknown", "audio/ogg"))
         assertEquals("ac4", AudioFormat.extensionFor("unknown", "audio/ac4"))
         assertEquals("audio/ac4", AudioFormat.mimeFor("unknown", "audio/ac4"))
