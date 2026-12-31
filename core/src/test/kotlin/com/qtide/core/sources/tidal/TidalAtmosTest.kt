@@ -334,6 +334,51 @@ class TidalAtmosTest {
     }
 
     @Test
+    fun atmosCatalogueIdRequestedWithAtmosOffPlaysStereoHiResTwin() {
+        val http = FakeTidalHttp()
+        enqueueSession(http)
+        http.enqueueJson(200, twinSearchJson)
+        val tidal = client(http)
+        tidal.search("The Weeknd Blinding Lights", Quality.HIRES)
+
+        // The app holds the Atmos catalogue ID (e.g. from an older search) but has Atmos off.
+        http.enqueueJson(200, atmosTwinJson)
+        http.enqueueJson(200, stereoBlindingLights)
+        http.enqueueJson(200, playbackDashJson(hiresDashXml))
+
+        val resolved = tidal.resolveStream("200", Quality.HIRES, atmosWanted = false) as ResolvedStream.Cached
+        assertEquals(false, resolved.meta.atmos)
+        assertEquals("flac", resolved.meta.codec)
+        assertEquals(96000, resolved.meta.sampleRate)
+        assertEquals("HI_RES_LOSSLESS", resolved.meta.audioQuality)
+        assertTrue(openApiRequests(http).isEmpty())
+        val plays = http.requests.filter { it.url.contains("playbackinfopostpaywall") }
+        assertEquals(1, plays.size)
+        assertTrue(plays.single().url.contains("/tracks/100/playbackinfopostpaywall?"))
+        assertTrue(plays.single().url.contains("audioquality=HI_RES_LOSSLESS"))
+    }
+
+    @Test
+    fun losslessRequestUpgradesCdFlacToOpenApiHiResMaster() {
+        val http = FakeTidalHttp()
+        enqueueSession(http)
+        http.enqueueJson(200, """{"id":123,"audioModes":["STEREO"],"audioQuality":"LOSSLESS"}""")
+        http.enqueueJson(
+            200,
+            playbackBtsJson("https://cdn.tidal.example/cd/track.flac", codecs = "flac", audioQuality = "LOSSLESS"),
+        )
+        http.enqueueJson(200, openApiManifestJson(hiresDashXml, formats = listOf("FLAC_HIRES")))
+
+        val resolved = client(http).resolveStream("123", Quality.LOSSLESS, atmosWanted = false) as ResolvedStream.Cached
+        assertEquals("flac", resolved.meta.codec)
+        assertEquals(96000, resolved.meta.sampleRate)
+        assertEquals("HI_RES_LOSSLESS", resolved.meta.audioQuality)
+        assertEquals(false, resolved.meta.atmos)
+        assertEquals(1, openApiRequests(http).size)
+        assertTrue(openApiRequests(http).single().url.contains("formats=FLAC_HIRES"))
+    }
+
+    @Test
     fun assetNotReady401IsRetriedBeforeFallingBack() {
         val http = FakeTidalHttp()
         enqueueSession(http)

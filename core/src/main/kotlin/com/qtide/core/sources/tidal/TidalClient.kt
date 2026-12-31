@@ -82,6 +82,9 @@ class TidalClient(
      * already held before the twin was known.
      */
     private val twinTracks = ConcurrentHashMap<String, String>()
+
+    /** Reverse pair (Atmos id → stereo id); lets an old/Atmos-ID request still play stereo. */
+    private val stereoTwins = ConcurrentHashMap<String, String>()
     private data class CachedManifest(val found: TidalFound, val expiresAt: Long)
     private val manifests = LinkedHashMap<String, CachedManifest>(16, 0.75f, true)
 
@@ -96,6 +99,7 @@ class TidalClient(
             manifests.clear()
             noAtmosTracks.clear()
             twinTracks.clear()
+            stereoTwins.clear()
         }
     }
 
@@ -106,8 +110,12 @@ class TidalClient(
 
     private fun rememberTwin(stereoId: String, twinId: String) {
         if (stereoId.isEmpty() || twinId.isEmpty() || stereoId == twinId) return
-        if (twinTracks.size >= TWIN_CACHE_LIMIT) twinTracks.clear()
+        if (twinTracks.size >= TWIN_CACHE_LIMIT) {
+            twinTracks.clear()
+            stereoTwins.clear()
+        }
         twinTracks[stereoId] = twinId
+        stereoTwins[twinId] = stereoId
     }
 
     private fun sessionOrThrow(force: Boolean = false): TidalSession {
@@ -136,6 +144,7 @@ class TidalClient(
                 manifests.clear()
                 noAtmosTracks.clear()
                 twinTracks.clear()
+                stereoTwins.clear()
             }
             session = opened
             sessionToken = token
@@ -193,14 +202,30 @@ class TidalClient(
             val album = o.obj("album")
 
             val rawModes = LinkedHashSet<String>()
-            o.stringList("audioModes").forEach { rawModes += it.uppercase() }
+            o.stringList("audioModes").forEach { rawModes += it.trim().uppercase() }
             o.text("audioMode")?.trim()?.takeIf { it.isNotEmpty() }?.let { rawModes += it.uppercase() }
+            // Tidal puts the real availability tags in `mediaMetadata.tags` (search rows often
+            // report only the base `audioQuality=LOSSLESS` there while the tags carry
+            // HIRES_LOSSLESS / DOLBY_ATMOS). Read tags, modes and quality together so search
+            // rows advertise Hi-Res/Dolby exactly like the other services.
+            val tags = LinkedHashSet<String>()
+            for (source in listOfNotNull(o, o.obj("mediaMetadata"))) {
+                source.stringList("tags").forEach { tags += it.trim().uppercase() }
+                source.stringList("audioModes").forEach { tags += it.trim().uppercase() }
+            }
             val rawQuality = o.text("audioQuality")?.trim()?.takeIf { it.isNotEmpty() }
             val qualityUpper = rawQuality?.uppercase()
-            val atmos = rawModes.any { it == "DOLBY_ATMOS" } ||
-                qualityUpper == "DOLBY_ATMOS" ||
-                o.bool("atmos") == true
+            val signals = (rawModes + tags + listOfNotNull(qualityUpper)).toList()
+            val atmos = signals.any { it == "DOLBY_ATMOS" || it == "ATMOS" } || o.bool("atmos") == true
+            val hires = signals.any { it.contains("HI_RES") || it.contains("HIRES") }
+            val lossless = hires || signals.any { it.contains("LOSSLESS") || it == "FLAC" }
             if (atmos) rawModes += "DOLBY_ATMOS"
+            val resolvedQuality = when {
+                atmos -> "DOLBY_ATMOS"
+                hires -> "HI_RES_LOSSLESS"
+                lossless -> "LOSSLESS"
+                else -> rawQuality
+            }
 
             val explicit: Boolean? = if (o.containsKey("explicit") && o["explicit"] !is JsonNull) o.bool("explicit") else null
             val rawTitle = o.text("title").orEmpty()
@@ -221,13 +246,10 @@ class TidalClient(
                 explicit = explicit,
                 format = when {
                     atmos -> "eac3-joc"
-                    qualityUpper?.contains("LOSSLESS") == true || qualityUpper == "HI_RES" -> "flac"
+                    lossless -> "flac"
                     else -> null
                 },
-                audioQuality = when {
-                    atmos -> "DOLBY_ATMOS"
-                    else -> rawQuality
-                },
+                audioQuality = resolvedQuality,
                 audioMode = when {
                     atmos -> "DOLBY_ATMOS"
                     "STEREO" in rawModes -> "STEREO"
@@ -335,18 +357,35 @@ class TidalClient(
             reset()
             throw ServiceException("signed_out", 404)
         }
-        val modes = track.modes
+        var playId = trackId
+        var modes = track.modes
+        // A stored/requested Atmos catalogue ID must still play its stereo twin (Hi-Res →
+        // Lossless) when the app has Atmos turned off or Atmos is unavailable.
+        fun switchToStereoTwinIfNeeded() {
+            if (playId != trackId || !track.isAtmos) return
+            val stereoId = findStereoTwin(active, trackId, track) ?: return
+            if (stereoId == trackId) return
+            var stereo = trackInfo(active, stereoId)
+            if (stereo.unauthorized && refreshOnce()) stereo = trackInfo(active, stereoId)
+            if (stereo.unauthorized) {
+                reset()
+                throw ServiceException("signed_out", 404)
+            }
+            playId = stereoId
+            track = stereo
+            modes = stereo.modes
+        }
         val found = ArrayList<TidalFound>()
         var lastStatus = 0
         var lastRefusalText = ""
         var lastReasonText = ""
 
-        // 1) Dolby Atmos: OpenAPI trackManifests (EAC3_JOC) first whenever Atmos is wanted
-        // (the server wants it automatically on Tydal's top tier). `/v1/tracks` audioModes
-        // are not a reliable Atmos signal (Tidal can omit DOLBY_ATMOS there while the OpenAPI
-        // manifest still serves EAC3_JOC), so ask Tidal directly and let the stereo ladder
-        // below answer when there is no immersive mix. `strict` is only used by cache fills
-        // that must reproduce an already-resolved Atmos variant.
+        // 1) Dolby Atmos: OpenAPI trackManifests (EAC3_JOC) first when the app asked for Atmos
+        // (`atmos=auto/on/...` on Tydal's lossless tiers; an absent or off value keeps the
+        // stereo ladder, like Appel Music). `/v1/tracks` audioModes are not a reliable Atmos
+        // signal (Tidal can omit DOLBY_ATMOS there while the OpenAPI manifest still serves
+        // EAC3_JOC), so ask Tidal directly. `strict` is only used by cache fills that must
+        // reproduce an already-resolved Atmos variant.
         if (strict && trackId in noAtmosTracks) throw ServiceException("atmos_unavailable", 404)
         if (atmosWanted && trackId !in noAtmosTracks) {
             var definitiveNoAtmos = false
@@ -399,12 +438,14 @@ class TidalClient(
             }
         }
 
-        // 2) Standard playback ladder (Hi-Res → CD → AAC), codec-aware.
+        // 2) Standard playback ladder (Hi-Res → CD → AAC), codec-aware. If the original ID was
+        // an Atmos edition, use its stereo twin so the fallback is actually Hi-Res/Lossless.
+        switchToStereoTwinIfNeeded()
         val steps = planFor(quality, modes)
         for (step in steps) {
-            var attempt = one(active, trackId, step)
+            var attempt = one(active, playId, step)
             if (attempt.status == 401 && refreshOnce()) {
-                attempt = one(active, trackId, step)
+                attempt = one(active, playId, step)
             }
             if (attempt.status != 0) lastStatus = attempt.status
             if (attempt.refusal.isNotBlank()) lastRefusalText = attempt.refusal
@@ -416,17 +457,22 @@ class TidalClient(
             if (attempt.status == 401) break
         }
 
-        // The standard endpoint can answer a Hi-Res request with CD FLAC. Keep it as a fallback.
+        // The standard endpoint can answer a Hi-Res request with CD FLAC. Keep it as a fallback
+        // and probe OpenAPI for the Hi-Res/FLAC master on both lossless tiers (quality is a
+        // floor, not a ceiling; Lossless → Hi-Res upgrade applies here like Qobuz/Apple).
         var flacFound = found.firstOrNull { it.codec == "flac" || it.codec == "alac" }
-        val needsHiRes = quality == Quality.HIRES && flacFound?.isHiRes() != true
-        val losslessPossible = modes == null || modes.isEmpty() ||
-            modes.any { it == "HIRES_LOSSLESS" || it == "LOSSLESS" }
-        if ((needsHiRes || (quality == Quality.LOSSLESS && flacFound == null && !modes.isNullOrEmpty())) && losslessPossible &&
-            (lastStatus != 404 || !modes.isNullOrEmpty()) && lastStatus != 401
+        val highestFlac = quality == Quality.HIRES || quality == Quality.LOSSLESS
+        val needsHiRes = highestFlac && flacFound?.isHiRes() != true
+        val currentModes = modes
+        val losslessPossible = currentModes == null || currentModes.isEmpty() ||
+            currentModes.any { it == "HIRES_LOSSLESS" || it == "LOSSLESS" }
+        val hasModes = !currentModes.isNullOrEmpty()
+        if ((needsHiRes || (quality == Quality.LOSSLESS && flacFound == null && hasModes)) && losslessPossible &&
+            (lastStatus != 404 || hasModes) && lastStatus != 401
         ) {
-            var outcome = openApiManifest(active, trackId, listOf("FLAC_HIRES", "FLAC"))
+            var outcome = openApiManifest(active, playId, listOf("FLAC_HIRES", "FLAC"))
             if (outcome.unauthorized && flacFound == null && refreshOnce()) {
-                outcome = openApiManifest(active, trackId, listOf("FLAC_HIRES", "FLAC"))
+                outcome = openApiManifest(active, playId, listOf("FLAC_HIRES", "FLAC"))
             }
             if (outcome.unauthorized && flacFound == null) {
                 reset()
@@ -858,11 +904,18 @@ class TidalClient(
             ?: return TrackInfo(null)
 
         val actual = LinkedHashSet<String>()
-        song.stringList("audioModes").forEach { actual += it.uppercase() }
+        song.stringList("audioModes").forEach { actual += it.trim().uppercase() }
         song.text("audioMode")?.trim()?.takeIf { it.isNotEmpty() }?.let { actual += it.uppercase() }
+        // `mediaMetadata.tags` is where Tidal reliably reports Hi-Res/Atmos availability.
+        for (source in listOfNotNull(song, song.obj("mediaMetadata"))) {
+            source.stringList("tags").forEach { actual += it.trim().uppercase() }
+            source.stringList("audioModes").forEach { actual += it.trim().uppercase() }
+        }
         val rawQuality = song.text("audioQuality")?.trim()?.takeIf { it.isNotEmpty() }
         val qualityUpper = rawQuality?.uppercase()
-        if (qualityUpper == "DOLBY_ATMOS" || song.bool("atmos") == true) actual += "DOLBY_ATMOS"
+        if (qualityUpper == "DOLBY_ATMOS" || "DOLBY_ATMOS" in actual || song.bool("atmos") == true) {
+            actual += "DOLBY_ATMOS"
+        }
 
         val effective: Set<String>? = if (actual.isEmpty() && qualityUpper == null) {
             null
@@ -918,6 +971,23 @@ class TidalClient(
         twinTracks[trackId]?.let { return it }
         if (info.isAtmos) return null
         val source = info.twinSource(trackId) ?: return null
+        val results = searchTwins(active, source) ?: return null
+        val twin = TrackMatcher.tidalAtmosTwin(source, results) ?: return null
+        rememberTwin(trackId, twin.id)
+        return twin.id
+    }
+
+    /** Reverse of [findAtmosTwin]: finds the stereo edition for a stored Atmos track ID. */
+    private fun findStereoTwin(active: TidalSession, trackId: String, info: TrackInfo): String? {
+        stereoTwins[trackId]?.let { return it }
+        if (!info.isAtmos) return null
+        val source = info.twinSource(trackId) ?: return null
+        return TrackMatcher.tidalAtmosTwinMap(searchTwins(active, source) ?: return null)
+            .entries.firstOrNull { (_, atmosId) -> atmosId == trackId }?.key
+    }
+
+    /** Title + primary artist catalogue search for twin pairing; learns every pair it sees. */
+    private fun searchTwins(active: TidalSession, source: TrackCandidate): List<TrackCandidate>? {
         val primaryArtist = source.artist.orEmpty().substringBefore(",").trim()
         val query = listOf(source.title.trim(), primaryArtist).filter { it.isNotEmpty() }.joinToString(" ")
         if (query.isBlank()) return null
@@ -926,11 +996,8 @@ class TidalClient(
         } catch (_: ServiceException) {
             return null
         }
-        val pairs = TrackMatcher.tidalAtmosTwinMap(results)
-        for ((stereoId, twinId) in pairs) rememberTwin(stereoId, twinId)
-        val twin = TrackMatcher.tidalAtmosTwin(source, results) ?: return null
-        rememberTwin(trackId, twin.id)
-        return twin.id
+        for ((stereoId, twinId) in TrackMatcher.tidalAtmosTwinMap(results)) rememberTwin(stereoId, twinId)
+        return results
     }
 
     private fun one(active: TidalSession, trackId: String, step: String): Attempt {
@@ -1311,10 +1378,14 @@ class TidalClient(
             lastRefusal = "DRM-protected manifest"
             return null
         }
-        val rep = TidalDash.best(analysis, TidalDash.CodecKind.FLAC) ?: run {
-            lastRefusal = "FLAC audio representation missing"
-            return null
-        }
+        // Some FLAC manifests omit `codecs`/`mimeType`; the endpoint was asked for FLAC, so an
+        // untagged representation is accepted like the standard playback parser does.
+        val rep = TidalDash.best(analysis, TidalDash.CodecKind.FLAC)
+            ?: TidalDash.best(analysis)?.takeIf { it.codecKind == TidalDash.CodecKind.UNKNOWN }
+            ?: run {
+                lastRefusal = "FLAC audio representation missing"
+                return null
+            }
         val rate = rep.sampleRate
         val depth = rep.bitDepth ?: rate?.takeIf { it <= 48000 }?.let { 16 }
         val prepared = TidalDash.prepare(xml, null).toByteArray(Charsets.UTF_8)

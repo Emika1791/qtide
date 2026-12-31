@@ -112,6 +112,42 @@ class TidalSearchTest {
     }
 
     @Test
+    fun searchReadsHiResAndDolbyTagsAndAppendsVersion() {
+        val http = FakeTidalHttp()
+        enqueueSession(http)
+        http.enqueueJson(
+            200,
+            """
+            {"items":[
+              {"id":301,"title":"Song","version":"Remix","duration":200,"audioQuality":"LOSSLESS","audioModes":["STEREO"],
+               "mediaMetadata":{"tags":["LOSSLESS","HIRES_LOSSLESS"]},
+               "artists":[{"name":"Artist"}],"album":{"title":"Album"}},
+              {"id":302,"title":"Track","duration":180,"audioQuality":"LOSSLESS","audioModes":["STEREO"],
+               "mediaMetadata":{"tags":["LOSSLESS","DOLBY_ATMOS"]},
+               "artists":[{"name":"Artist"}],"album":{"title":"Album"}}
+            ]}
+            """.trimIndent(),
+        )
+
+        val tracks = TidalClient(secrets, http).search("artist", Quality.LOSSLESS)
+
+        assertEquals(listOf("301", "302"), tracks.map { it.id })
+        val hires = tracks[0]
+        // Search reports the base LOSSLESS quality; the Hi-Res badge comes from mediaMetadata tags.
+        assertEquals("Song (Remix)", hires.title)
+        assertEquals("HI_RES_LOSSLESS", hires.audioQuality)
+        assertEquals("flac", hires.format)
+        assertNull(hires.atmos)
+        assertEquals(listOf("STEREO"), hires.audioModes)
+        val atmos = tracks[1]
+        assertEquals("DOLBY_ATMOS", atmos.audioQuality)
+        assertEquals("eac3-joc", atmos.format)
+        assertEquals(true, atmos.atmos)
+        assertEquals("DOLBY_ATMOS", atmos.audioMode)
+        assertTrue(atmos.audioModes.contains("DOLBY_ATMOS"))
+    }
+
+    @Test
     fun blankQueryMakesNoRequestAndNonOkAnswerIsEmpty() {
         val untouched = FakeTidalHttp()
         assertTrue(TidalClient(secrets, untouched).search("  ", Quality.HIRES).isEmpty())

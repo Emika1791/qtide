@@ -65,6 +65,8 @@ class TidalResolveTest {
             200,
             playbackBtsJson("https://cdn.tidal.example/cd/track.flac", codecs = "flac", audioQuality = "LOSSLESS"),
         )
+        // Lossless is a floor: the OpenAPI Hi-Res probe is refused, so the CD FLAC stays.
+        http.enqueueJson(400, """{"errors":[{"code":"CLIENT_NOT_ENTITLED"}]}""")
 
         val resolved = client(http).resolveStream("123", Quality.LOSSLESS) as ResolvedStream.Proxy
 
@@ -78,7 +80,7 @@ class TidalResolveTest {
         assertEquals(44100, resolved.meta.sampleRate)
         assertEquals(16, resolved.meta.bitDepth)
         assertEquals("audio/flac", resolved.meta.contentType)
-        val play = http.requests.last()
+        val play = http.requests.first { it.url.contains("playbackinfopostpaywall") }
         assertTrue(play.url.contains("audioquality=LOSSLESS"))
         assertEquals("Bearer cd-access", play.headers["Authorization"])
     }
@@ -218,6 +220,7 @@ class TidalResolveTest {
         // Re-open: token, token, sessions.
         enqueueSession(http)
         http.enqueueJson(200, playbackBtsJson("https://cdn.tidal.example/cd/track.flac", codecs = "flac", audioQuality = "LOSSLESS"))
+        http.enqueueJson(400, """{"errors":[{"code":"CLIENT_NOT_ENTITLED"}]}""")
 
         val resolved = client(http).resolveStream("123", Quality.LOSSLESS) as ResolvedStream.Proxy
         assertEquals("CD · FLAC", resolved.meta.quality)
@@ -259,8 +262,10 @@ class TidalResolveTest {
         enqueueSession(http)
         http.enqueueJson(200, trackPlanJson("LOSSLESS", "STEREO"))
         http.enqueueJson(200, playbackBtsJson("https://cdn.tidal.example/a.flac", codecs = "flac", audioQuality = "LOSSLESS"))
+        http.enqueueJson(400, """{"errors":[{"code":"CLIENT_NOT_ENTITLED"}]}""")
         http.enqueueJson(200, trackPlanJson("LOSSLESS", "STEREO"))
         http.enqueueJson(200, playbackBtsJson("https://cdn.tidal.example/b.flac", codecs = "flac", audioQuality = "LOSSLESS"))
+        http.enqueueJson(400, """{"errors":[{"code":"CLIENT_NOT_ENTITLED"}]}""")
 
         val c = client(http)
         assertNotNull(c.resolveStream("1", Quality.LOSSLESS))

@@ -623,11 +623,14 @@ object TrackMatcher {
     }
 
     /**
-     * Automatic Tidal priority: Atmos → Hi-Res → Lossless. Every row with an Atmos twin is
-     * replaced in place by that twin, so the twin inherits the stereo row's relevance slot
-     * while remaining catalogue copies of the same recording collapse to it. Stereo rows
-     * without a twin and Atmos-only rows keep their position. Pair with [merge] afterwards
-     * to collapse any duplicate editions that were kept apart for twin detection.
+     * Apple-style catalogue presentation for Tidal search (Atmos → Hi-Res → Lossless).
+     * Tidal keeps the Atmos mix under its own track ID, while every other service exposes it
+     * on the same ID as the stereo master. This keeps the stereo row's ID (so an `atmos=off`
+     * stream still resolves the stereo ladder) but labels the row with the Atmos twin's
+     * catalogue metadata, exactly like an Apple row: `audioQuality=DOLBY_ATMOS`,
+     * `format=eac3-joc`, `atmos=true`. Every separate Atmos copy of that recording is removed;
+     * stereo rows without a twin and Atmos-only rows keep their own metadata and position.
+     * Pair with [merge] afterwards to collapse duplicate editions kept apart for twin detection.
      */
     fun preferTidalAtmos(tracks: List<TrackCandidate>): List<TrackCandidate> {
         if (tracks.size < 2) return tracks
@@ -639,7 +642,7 @@ object TrackMatcher {
             twinFor[index] = twin
         }
         if (twinFor.isEmpty()) return tracks
-        // Drop every Atmos copy of a recording that a stereo row upgrades to, not only the chosen twin.
+        // Drop every Atmos copy of a recording that a stereo row advertises, not only the chosen twin.
         for (track in tracks) {
             if (track.atmos != true) continue
             if (tracks.any { it.atmos != true && isTidalAtmosTwin(it, track) }) matchedAtmos += track.id
@@ -649,7 +652,16 @@ object TrackMatcher {
         for ((index, track) in tracks.withIndex()) {
             val chosen = when {
                 track.atmos == true -> if (track.id in matchedAtmos) null else track
-                else -> twinFor[index] ?: track
+                else -> {
+                    val twin = twinFor[index]
+                    if (twin == null) track else track.copy(
+                        format = "eac3-joc",
+                        audioQuality = "DOLBY_ATMOS",
+                        audioMode = "DOLBY_ATMOS",
+                        audioModes = listOf("DOLBY_ATMOS"),
+                        atmos = true,
+                    )
+                }
             } ?: continue
             if (seenIds.add(chosen.id)) out += chosen
         }

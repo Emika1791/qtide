@@ -294,7 +294,7 @@ class TrackMatcherTest {
     }
 
     @Test
-    fun preferTidalAtmosUpgradesStereoSlotAndCollapsesAtmosCopies() {
+    fun preferTidalAtmosLabelsStereoRowsAppleStyleAndCollapsesAtmosCopies() {
         val stereo = track("Blinding Lights", artist = "The Weeknd", album = "After Hours", duration = 200.0, id = "stereo")
         val twin = atmos("atmos", "Blinding Lights", artist = "The Weeknd", album = "After Hours", duration = 200.0)
         val singleTwin = atmos("atmos-single", "Blinding Lights", artist = "The Weeknd", album = "Blinding Lights", duration = 200.0)
@@ -306,8 +306,22 @@ class TrackMatcherTest {
         val promoted = TrackMatcher.preferTidalAtmos(
             listOf(stereo, twin, remix, stereoOnly, singleTwin, atmosOnly, remixTwin),
         )
-        assertEquals(listOf("atmos", "atmos-remix", "starboy", "atmos-only"), promoted.map { it.id })
-        // Rows without any twin are left untouched.
+        // The stereo ID keeps the row (so stereo streaming still works), but the row advertises
+        // Dolby Atmos like an Apple row; every separate Atmos twin copy disappears.
+        assertEquals(listOf("stereo", "remix", "starboy", "atmos-only"), promoted.map { it.id })
+        val labelled = promoted[0]
+        assertEquals("DOLBY_ATMOS", labelled.audioQuality)
+        assertEquals("DOLBY_ATMOS", labelled.audioMode)
+        assertEquals(listOf("DOLBY_ATMOS"), labelled.audioModes)
+        assertEquals("eac3-joc", labelled.format)
+        assertEquals(true, labelled.atmos)
+        assertEquals("eac3-joc", promoted[1].format)
+        assertEquals(true, promoted[1].atmos)
+        // Rows without any twin are left untouched; Atmos-only rows stay as they are.
+        assertNull(promoted[2].atmos)
+        assertNull(promoted[2].audioQuality)
+        assertEquals(true, promoted[3].atmos)
+        assertEquals("atmos-only", promoted[3].id)
         assertEquals(listOf("starboy", "atmos-only"), TrackMatcher.preferTidalAtmos(listOf(stereoOnly, atmosOnly)).map { it.id })
     }
 

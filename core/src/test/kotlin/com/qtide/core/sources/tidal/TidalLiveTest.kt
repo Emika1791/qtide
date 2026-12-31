@@ -24,7 +24,7 @@ import java.nio.file.Files
 class TidalLiveTest {
 
     @Test
-    fun stereoSearchUpgradesToAtmosAndDownloadsSeekableFmp4() {
+    fun searchShowsAtmosOnStereoIdAndToggleChoosesAtmosOrStereoFmp4() {
         assumeTrue("live tests disabled", System.getProperty("qtide.live") == "1")
         val refresh = System.getenv("QTIDE_TIDAL_REFRESH_TOKEN").orEmpty()
         assumeTrue("Tidal refresh token not set", refresh.isNotBlank())
@@ -44,12 +44,16 @@ class TidalLiveTest {
         assertNotNull("no Atmos twin found for stereo id ${stereoRow.id}", twin)
         val twinRow = twin!!
 
-        // Same transformation Handlers.search applies on Tydal's top tier.
+        // Same transformation Handlers.search applies to every Tydal search: one Apple-style
+        // row per recording keeps the stereo ID but advertises the Atmos twin's metadata.
         val ranked = TrackMatcher.merge(
             TrackMatcher.preferTidalAtmos(TrackMatcher.rank(tracks, query, ExplicitPolicy.DEFAULT)),
         )
-        assertEquals("Atmos twin should take the stereo row's slot", twinRow.id, ranked.first().id)
+        assertEquals("Apple-style row keeps the stereo ID", stereoRow.id, ranked.first().id)
         assertEquals(true, ranked.first().atmos)
+        assertEquals("DOLBY_ATMOS", ranked.first().audioQuality)
+        assertEquals("eac3-joc", ranked.first().format)
+        assertFalse("separate Atmos copy should be collapsed", ranked.any { it.id == twinRow.id })
 
         val viaTwin = client.resolveStream(ranked.first().id, Quality.HIRES, atmosWanted = true)
         assertTrue("expected a cached fMP4 Atmos stream, got $viaTwin", viaTwin is ResolvedStream.Cached)
@@ -94,5 +98,18 @@ class TidalLiveTest {
         assertEquals("eac3", upgraded.meta.codec)
         assertTrue(upgraded.cacheKey.endsWith("-dash-mp4-eac3-atmos"))
         assertFalse(upgraded.meta.toString().contains("data:"))
+
+        // Atmos off must stay stereo from either catalogue ID, including the separate Atmos
+        // ID (switched to its stereo twin at stream time).
+        val offFromStereo = fresh.resolveStream(stereoRow.id, Quality.HIRES, atmosWanted = false)
+        assertTrue("stereo ID should resolve a cached FLAC when Atmos is off", offFromStereo is ResolvedStream.Cached)
+        val stereoStream = offFromStereo as ResolvedStream.Cached
+        assertEquals(false, stereoStream.meta.atmos)
+        assertEquals("flac", stereoStream.meta.codec)
+        val offFromAtmosId = fresh.resolveStream(twinRow.id, Quality.HIRES, atmosWanted = false)
+        assertTrue("Atmos ID with Atmos off must fall back to its stereo twin", offFromAtmosId is ResolvedStream.Cached)
+        val stereoViaAtmosId = offFromAtmosId as ResolvedStream.Cached
+        assertEquals(false, stereoViaAtmosId.meta.atmos)
+        assertEquals("flac", stereoViaAtmosId.meta.codec)
     }
 }

@@ -3,6 +3,38 @@
 All notable changes are listed in this file. The version number is kept in sync between
 `app/build.gradle.kts` (`versionName`) and `core/.../util/Version.kt` (`QtideVersion.MANIFEST`).
 
+## 1.7.4 - 31.12.2026 (pre-release)
+
+Version `1.7.4` / `versionCode 30` (`app/build.gradle.kts`, `QtideVersion.MANIFEST`,
+`HttpClient.USER_AGENT`).
+
+- **Tydal follows the app's Dolby Atmos toggle:** the automatic without-hint Atmos of 1.7.3 was
+  reverted. With Atmos on (`atmos=auto`/`on`/`1`/`true`) Tydal's lossless tiers resolve
+  **Dolby Atmos → Hi-Res → Lossless → AAC**; with Atmos off, absent or `atmos=off`/`none` they stay
+  on the stereo **Hi-Res → Lossless → AAC** ladder, exactly like Appel Music. Lossy tiers
+  (`high`/`low`) never request Atmos.
+- **Tydal search labels the real quality:** `/v1/search/tracks` rows now combine
+  `mediaMetadata.tags` (`HIRES_LOSSLESS`, `DOLBY_ATMOS`, …), `audioModes` and `audioQuality`, so
+  stereo rows advertise `HI_RES_LOSSLESS` + `flac` and Atmos rows advertise `DOLBY_ATMOS` +
+  `eac3-joc` + `atmos=true`. `TrackInfo` reads the same tags when planning streams.
+- **Apple-style Tydal catalogue rows:** `TrackMatcher.preferTidalAtmos` no longer replaces the
+  stereo row's ID with the Atmos twin's ID; it keeps the stereo ID (so an `atmos=off` stream still
+  resolves the stereo ladder) and copies the twin's Atmos metadata onto that row. One row per
+  recording, with Dolby shown as a catalogue badge regardless of the toggle, while the toggle only
+  decides which stream is requested. Separate Atmos copies are still collapsed.
+- **Atmos IDs fall back to their stereo twin:** a stored/requested Atmos catalogue ID resolved with
+  Atmos off (or when Atmos is unavailable) is looked up in the search catalogue and played through
+  its stereo twin (Hi-Res → Lossless). The reverse map is learned from search and stream-time twin
+  lookups and cleared on sign-out/token change.
+- **Tydal lossless still starts at Hi-Res:** the order stays **Hi-Res → Lossless → AAC** for both
+  `quality=hires` and `quality=lossless` (`HI_RES_LOSSLESS` is requested before `LOSSLESS`). If the
+  standard endpoint answers a `quality=lossless` request with CD FLAC, Qtide additionally probes
+  OpenAPI `trackManifests` (`FLAC_HIRES`, `FLAC`) and replaces the CD answer with the Hi-Res master
+  when one exists; manifest parsing also accepts FLAC manifests that omit `codecs`/`mimeType`.
+- **Tests:** updated `MediaRouteTest`/`TrackMatcherTest` for toggle-driven Tydal Atmos and
+  Apple-style rows; new `TidalSearchTest` tags/version case, `TidalAtmosTest` stereo-twin and
+  Lossless → Hi-Res upgrade cases.
+
 ## 1.7.3 - 31.12.2026 (pre-release)
 
 Version `1.7.3` / `versionCode 29` (`app/build.gradle.kts`, `QtideVersion.MANIFEST`,

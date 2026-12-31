@@ -352,24 +352,25 @@ class MediaRouteTest {
 
             assertEquals(200, h.get("/$pathKey/bc/tidal/stream/at1?quality=hires&atmos=off").status)
             assertEquals(200, h.get("/$pathKey/bc/tidal/stream/at1?quality=hires").status)
-            // Tydal's top tier tries Atmos automatically without any hint (Atmos → Hi-Res → Lossless);
-            // an explicit atmos=off keeps the stereo ladder.
-            assertEquals(listOf(true, false, true), backend.hints)
+            // The app's Atmos toggle is the source of truth: an explicit on/auto requests Atmos
+            // (on lossless tiers), while absent and off keep the stereo Hi-Res → Lossless ladder.
+            assertEquals(200, h.get("/$pathKey/bc/tidal/stream/at1?quality=lossless&atmos=auto").status)
+            assertEquals(200, h.get("/$pathKey/bc/tidal/stream/at1?quality=high&atmos=auto").status)
+            assertEquals(200, h.get("/$pathKey/bc/tidal/stream/at1?quality=low&atmos=on").status)
+            assertEquals(listOf(true, false, false, true, false, false), backend.hints)
         } finally {
             h.close()
         }
     }
 
     @Test
-    fun tydalAutoAtmosPrefersAtmosOnTopTierWithoutHint() {
-        assertTrue(Handlers.autoAtmosWanted(Service.TIDAL, Quality.HIRES, null))
-        assertTrue(Handlers.autoAtmosWanted(Service.TIDAL, Quality.HIRES, " "))
-        assertTrue(Handlers.autoAtmosWanted(Service.TIDAL, Quality.HIRES, "auto"))
-        assertFalse(Handlers.autoAtmosWanted(Service.TIDAL, Quality.HIRES, "off"))
-        assertFalse(Handlers.autoAtmosWanted(Service.TIDAL, Quality.HIRES, "none"))
-        assertFalse(Handlers.autoAtmosWanted(Service.TIDAL, Quality.LOSSLESS, null))
-        assertFalse(Handlers.autoAtmosWanted(Service.TIDAL, Quality.HIGH, null))
-        assertFalse(Handlers.autoAtmosWanted(Service.APPLE, Quality.HIRES, null))
+    fun tydalAtmosHintIsRequiredAndLossyTiersStayStereo() {
+        assertTrue(Handlers.wantsAtmos("auto"))
+        assertFalse(Handlers.wantsAtmos(null))
+        assertFalse(Handlers.wantsAtmos(" "))
+        assertFalse(Handlers.wantsAtmos("off"))
+        assertFalse(Handlers.wantsAtmos("none"))
+        assertTrue(Handlers.wantsAtmos("on"))
     }
 
     @Test
@@ -410,23 +411,28 @@ class MediaRouteTest {
     }
 
     @Test
-    fun tydalSearchUpgradesToAtmosTwinAutomaticallyUnlessAtmosIsOff() {
+    fun tydalSearchShowsAppleStyleCatalogueRowsWithStereoIds() {
         val h = Harness(mapOf(Service.TIDAL to TidalSearchBackend()), jobAwaitMs = 100)
         try {
-            val auto = json(h.get("/$pathKey/bc/tidal/search?q=The+Weeknd+Blinding+Lights&quality=hires"))
-            val autoTracks = auto["tracks"]!!.jsonArray
-            // The Atmos edition takes the stereo row's slot and the rest keeps catalogue order.
-            assertEquals(listOf("atmos1", "stereo2"), autoTracks.map { it.jsonObject["id"]!!.jsonPrimitive.content })
-            assertEquals("DOLBY_ATMOS", autoTracks[0].jsonObject["audioQuality"]!!.jsonPrimitive.content)
-
-            val off = json(h.get("/$pathKey/bc/tidal/search?q=The+Weeknd+Blinding+Lights&quality=hires&atmos=off"))
-            assertEquals(
-                listOf("stereo1", "atmos1", "stereo2"),
-                off["tracks"]!!.jsonArray.map { it.jsonObject["id"]!!.jsonPrimitive.content },
-            )
-
-            val lossless = json(h.get("/$pathKey/bc/tidal/search?q=The+Weeknd+Blinding+Lights&quality=lossless"))
-            assertEquals("stereo1", lossless["tracks"]!!.jsonArray.first().jsonObject["id"]!!.jsonPrimitive.content)
+            for (query in listOf(
+                "q=The+Weeknd+Blinding+Lights&quality=hires",
+                "q=The+Weeknd+Blinding+Lights&quality=hires&atmos=off",
+                "q=The+Weeknd+Blinding+Lights&quality=lossless&atmos=auto",
+            )) {
+                val tracks = json(h.get("/$pathKey/bc/tidal/search?$query"))["tracks"]!!.jsonArray
+                // One row per recording: the stereo ID stays (so atmos=off streams the stereo
+                // ladder) but the catalogue metadata advertises the Atmos twin, Apple-style.
+                assertEquals(listOf("stereo1", "stereo2"), tracks.map { it.jsonObject["id"]!!.jsonPrimitive.content })
+                val first = tracks[0].jsonObject
+                assertEquals("DOLBY_ATMOS", first["audioQuality"]!!.jsonPrimitive.content)
+                assertEquals("eac3-joc", first["format"]!!.jsonPrimitive.content)
+                assertEquals("DOLBY_ATMOS", first["audioMode"]!!.jsonPrimitive.content)
+                assertTrue(first["atmos"]!!.jsonPrimitive.boolean)
+                // A stereo-only track keeps its real Hi-Res label.
+                val second = tracks[1].jsonObject
+                assertEquals("HI_RES_LOSSLESS", second["audioQuality"]!!.jsonPrimitive.content)
+                assertEquals("flac", second["format"]!!.jsonPrimitive.content)
+            }
         } finally {
             h.close()
         }
