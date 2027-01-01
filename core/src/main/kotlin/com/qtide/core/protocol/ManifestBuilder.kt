@@ -16,7 +16,12 @@ import kotlinx.serialization.json.put
  * `bitchordAuth`, and those BitChord flags never leak into the LastWave manifest.
  */
 object ManifestBuilder {
-    private data class OptionSpec(val value: Quality, val mochyLabel: String, val bitChordLabel: String, val description: String? = null)
+    private data class OptionSpec(
+        val value: Quality,
+        val mochyLabel: String,
+        val bitChordLabel: String,
+        val description: String? = null,
+    )
 
     private fun optionSpecs(service: Service): List<OptionSpec> = when (service) {
         Service.DEEZER -> listOf(
@@ -46,6 +51,8 @@ object ManifestBuilder {
         )
     }
 
+    fun defaultQuality(service: Service): Quality = optionSpecs(service).first().value
+
     /** Sanity check: manifest option order equals [Quality.optionsFor]. */
     fun optionValues(service: Service): List<String> = optionSpecs(service).map { it.value.value }
 
@@ -58,8 +65,8 @@ object ManifestBuilder {
             put("description", service.description)
             put("author", "geisselgottes,emika")
             put("resources", buildJsonArray {
-                add(kotlinx.serialization.json.JsonPrimitive("search"))
-                add(kotlinx.serialization.json.JsonPrimitive("stream"))
+                add(JsonPrimitive("search"))
+                add(JsonPrimitive("stream"))
             })
             put("settings", buildJsonArray {
                 add(buildJsonObject {
@@ -83,9 +90,6 @@ object ManifestBuilder {
                 put("checkValidLossless", 0)
                 put("bitchordAuth", bitchordAuth)
             } else {
-                // Mochy only loads artwork from hosts the manifest declares, and only resolves
-                // icon/banner links it can reach (public HTTPS). The pictures are published with
-                // the old module's public repository assets (see docs/icon-sources.md).
                 put("icon", moduleIcon(service))
                 put("banner", MODULE_BANNER)
                 put("domains", buildJsonArray {
@@ -100,7 +104,6 @@ object ManifestBuilder {
         Service.DEEZER -> listOf("cdn-images.dzcdn.net", "e-cdns-images.dzcdn.net")
         Service.QOBUZ -> listOf("static.qobuz.com")
         Service.TIDAL -> listOf("resources.tidal.com")
-        // Apple's catalogue artwork is served from the is1..is5-ssl.mzstatic.com CDN shards.
         Service.APPLE -> listOf(
             "is1-ssl.mzstatic.com",
             "is2-ssl.mzstatic.com",
@@ -108,19 +111,12 @@ object ManifestBuilder {
             "is4-ssl.mzstatic.com",
             "is5-ssl.mzstatic.com",
         )
-        // Amazon Music cover art (upgraded to the 1200 px variant by the media layer).
         Service.AMAZON -> listOf("m.media-amazon.com", "images-na.ssl-images-amazon.com")
     }
 
-    /**
-     * Public HTTPS base for the module pictures (Mochy rejects loopback/http icon links). The
-     * art is Qtide's own letter-tile set published on the Qtide Pages site and drawn by
-     * tools/make-art.py (see docs/icon-sources.md).
-     */
     const val ART_WEB_BASE: String = "https://ggottes.github.io/qtide/assets/mochy"
     const val MODULE_BANNER: String = "$ART_WEB_BASE/banner.png"
 
-    /** File stem of a service's art: its alias, so no service trademark appears in a URL. */
     fun artName(service: Service): String = when (service) {
         Service.DEEZER -> "deeza"
         Service.QOBUZ -> "kobuz"
@@ -131,12 +127,6 @@ object ManifestBuilder {
 
     fun moduleIcon(service: Service): String = "$ART_WEB_BASE/icon-${artName(service)}.png"
 
-    /**
-     * LastWave addon manifest: LastWave only reads `id`, `name`, `version`, `resources`
-     * and `root`, and speaks its own quality vocabulary (`atmos`/`hi_res`/`lossless`/`high`)
-     * chosen in the app rather than manifest settings. No Mochy settings block and no
-     * BitChord flags are emitted.
-     */
     fun lastWaveManifest(service: Service): JsonObject = buildJsonObject {
         put("id", service.manifestId)
         put("name", service.displayName)
@@ -148,4 +138,10 @@ object ManifestBuilder {
             add(JsonPrimitive("stream"))
         })
     }
+
+    fun qualityLabelForDeliveredStream(
+        codec: String?,
+        bitDepth: Int? = null,
+        sampleRateHz: Int? = null,
+    ): String = BitChordQualityMapper.buildQualityLabel(codec, bitDepth, sampleRateHz)
 }
