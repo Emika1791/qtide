@@ -71,10 +71,12 @@ After finishing:
   (start switches, **Idle auto-stop**, Diagnostics & logs, log file, and under **Advanced**:
   LAN sharing and experimental BitChord authentication), **Data** (cache, backup, privacy
   note) and **About** (help, donate, GitHub, setup wizard, version).
-- **Home update card:** when a newer Qtide release is available, Home shows it with **Download**,
+- **Home update sheet:** when a newer Qtide release is available, Home opens it with **Download**,
   **Cancel**, **Install** (when the download finished; opens the install-permission screen if
-  needed), **Details** and **Later**. **Later** hides that version until a newer one appears;
-  a finished download keeps **Install** visible instead.
+  needed), **Details** and **Later**. Automatic checks run on every cold start and every return to
+  the app; **Later** hides the sheet for the current session only, and a finished download keeps
+  **Install** visible instead. **Settings → Updates → Pre-release updates** (off by default, not
+  recommended) opts in to pre-release builds, which then show a pre-release warning.
 - **Discord:** Home has a **Discord community** row that opens
   [discord.gg/5W4s4s4f8m](https://discord.gg/5W4s4s4f8m) and copies the invite.
 - **Settings → About → Show setup wizard again** reopens onboarding. Existing choices are

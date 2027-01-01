@@ -355,6 +355,9 @@
     <string name="updates_open_settings">Ayarları aç</string>
     <string name="updates_installer_failed">Yükleyici açılamadı.</string>
     <string name="updates_auto_check">Otomatik güncelleme denetimi</string>
+    <string name="updates_prerelease_title">Pre-release güncellemeleri</string>
+    <string name="updates_prerelease_support">Pre-release (ön sürüm) kurulumları önerilmez; yalnız yeni özellikleri erkenden denemek istersen aç.</string>
+    <string name="updates_prerelease_warning">Pre-release sürüm — kurulumu önerilmez.</string>
     <string name="updates_whats_new">Yenilikler</string>
     <string name="updates_no_notes">Sürüm notu yok.</string>
     <string name="updates_view_on_github">Sürümü GitHub\'da gör</string>
@@ -631,9 +634,7 @@
     <string name="diagnostics_test_stream">Stream</string>
     <string name="diagnostics_test_auth">Auth</string>
     <string name="diagnostics_report_recent_errors">\nSon hatalar:\n</string>
-    <string name="diagnostics_qobuz_stream_need_search">Kobuz stream: önce Kobuz Ara</string>
-    <string name="diagnostics_deezer_stream_need_search">Deeza stream: önce Deeza Ara</string>
-    <string name="diagnostics_tidal_stream_need_search">Tydal stream: önce Tydal Ara</string>
+    <string name="diagnostics_stream_no_result">%1$s: stream edilecek parça yok (arama boş döndü)</string>
     <string name="diagnostics_line_error">%1$s: HATA %2$s: %3$s</string>
     <string name="diagnostics_prefix_search">Arama</string>
     <string name="diagnostics_prefix_mochy_manifest">Mochy manifest</string>
@@ -644,6 +645,11 @@
     <string name="diagnostics_prefix_deezer_stream">Deeza stream</string>
     <string name="diagnostics_prefix_tidal_search">Tydal arama</string>
     <string name="diagnostics_prefix_tidal_stream">Tydal stream</string>
+    <string name="diagnostics_prefix_apple_search">Appel Music arama</string>
+    <string name="diagnostics_prefix_apple_stream">Appel Music stream</string>
+    <string name="diagnostics_prefix_amazon_search">Amazin Music arama</string>
+    <string name="diagnostics_prefix_amazon_stream">Amazin Music stream</string>
+    <string name="diagnostics_error_signed_out">%1$s: oturum açılmamış (signed_out)</string>
     <string name="diagnostics_prefix_bitchord_auth">BitChord auth</string>
     <string name="diagnostics_prefix_bitchord_search">BitChord arama</string>
     <string name="diagnostics_prefix_bitchord_stream">BitChord stream</string>
@@ -689,6 +695,8 @@
     <string name="diagnostics_qobuz_range_first">Kobuz Range 0-1023: %1$d · Content-Range=%2$s · %3$d byte</string>
     <string name="diagnostics_qobuz_range_second">Kobuz Range 999999999-: %1$d · Content-Range=%2$s</string>
     <string name="diagnostics_tidal_stream_line">Tydal stream: 200 · url=http://127.0.0.1…/audio/*** · format=%1$s · codec=%2$s · container=%3$s · manifest=%4$s · quality=%5$s · audioQuality=%6$s · audioMode=%7$s · audioModes=%8$s · atmos=%9$s · sampleRate=%10$d · bitDepth=%11$d</string>
+    <string name="diagnostics_service_first_row">%1$s ilk satır: format=%2$s · audioQuality=%3$s · audioMode=%4$s · atmos=%5$s</string>
+    <string name="diagnostics_service_stream_line">%1$s: 200 · url=http://127.0.0.1…/audio/*** · format=%2$s · codec=%3$s · container=%4$s · quality=%5$s · audioQuality=%6$s · audioMode=%7$s · atmos=%8$s · sampleRate=%9$d · bitDepth=%10$d</string>
 
     <!-- Sunucu istatistikleri -->
     <string name="diagnostics_stats_summary">Çalışma süresi %1$s · %2$d istek · %3$d etkin · %4$d başarısız · %5$s gönderildi</string>
@@ -754,6 +762,19 @@
     <string name="diagnostics_reset_confirm_body">Bu sunucu çalışmasının istek sayıları temizlenecek. Çalışma süresi işlemeye devam eder.</string>
     <string name="diagnostics_status_running">Çalışıyor — 127.0.0.1:%1$d</string>
     <string name="diagnostics_share_report">Raporu paylaş</string>
+    <string name="diagnostics_accounts_section">Hesaplar</string>
+    <string name="diagnostics_accounts_count">%1$d/%2$d bağlı</string>
+    <string name="diagnostics_account_signed_out">Bağlı değil</string>
+    <string name="diagnostics_account_checking">Kontrol ediliyor…</string>
+    <string name="diagnostics_account_needs_reauth">Yeniden giriş gerekli</string>
+    <string name="diagnostics_account_error">Doğrulama başarısız</string>
+    <string name="diagnostics_summary_passed">başarılı</string>
+    <string name="diagnostics_summary_warnings">uyarı</string>
+    <string name="diagnostics_summary_failed">başarısız</string>
+    <string name="diagnostics_level_ok">OK</string>
+    <string name="diagnostics_level_warn">UYARI</string>
+    <string name="diagnostics_level_fail">HATA</string>
+    <string name="diagnostics_duration_ms">%1$d ms</string>
     <string name="donate_address_hint">Adres kutusuna dokununca panoya kopyalanır.</string>
     <string name="donate_usdt_warning">Yalnızca TRON (TRC-20) ağından gönder; diğer ağlardaki USDT bu adrese ulaşmaz.</string>
     <string name="onboarding_signin_waiting">Sırada</string>

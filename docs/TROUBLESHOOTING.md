@@ -384,9 +384,11 @@ are sent only to Appel through the embedded Hiro runtime and are never stored or
   auto-stop**, Diagnostics, Logs, log file, and under **Advanced**: LAN sharing and BitChord
   authentication), **Settings → Data** (cache, backup, privacy note) and **Settings → About**
   (help, donate, GitHub, setup wizard, version).
-- **Home update card:** when a new version is available it shows **Download**, **Cancel**,
-  **Install**, **Details** and **Later**. **Later** hides that version until a newer release
-  appears; a finished download keeps **Install** visible. If **Install** asks for permission,
+- **Home update sheet:** when a new version is available it opens with **Download**, **Cancel**,
+  **Install**, **Details** and **Later**. Checks run on every cold start and every return to the
+  app; **Later** hides the sheet for the current session only, and a finished download keeps
+  **Install** visible. Pre-releases are only offered after enabling **Settings → Updates →
+  Pre-release updates** (off by default, not recommended). If **Install** asks for permission,
   allow installing unknown apps for Qtide and return to the card.
 - **Discord:** the **Discord community** row on Home opens
   [discord.gg/5W4s4s4f8m](https://discord.gg/5W4s4s4f8m); the site and docs footers link it

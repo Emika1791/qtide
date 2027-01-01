@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Qtide mark (Q ring with play triangle and tail), tight 48 dp viewport for watermark use.
+     Same geometry as ic_launcher_foreground.xml, shifted into the 0..48 box. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <group
+        android:translateX="-30"
+        android:translateY="-30">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:fillType="evenOdd"
+            android:pathData="M30.43,51.16a20.74,20.74 0 1,0 41.47,0a20.74,20.74 0 1,0 -41.47,0z M37.83,51.16a13.33,13.33 0 1,1 26.66,0a13.33,13.33 0 1,1 -26.66,0z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:strokeColor="#FFFFFFFF"
+            android:strokeWidth="2.17"
+            android:strokeLineJoin="round"
+            android:pathData="M47.21,43.76L47.21,58.57L59.55,51.16Z" />
+        <path
+            android:strokeColor="#FFFFFFFF"
+            android:strokeWidth="7.41"
+            android:strokeLineCap="round"
+            android:pathData="M65.82,65.82L73.87,73.87" />
+    </group>
+</vector>

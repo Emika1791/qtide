@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -40,11 +41,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.qtide.app.AppContainer
 import com.qtide.app.R
+import com.qtide.app.data.HealthStatus
 import com.qtide.app.data.LogLevel
 import com.qtide.app.data.LogMasker
 import com.qtide.app.service.ServerController
@@ -64,7 +67,9 @@ import com.qtide.app.ui.components.QtideIconButton
 import com.qtide.app.ui.components.QtideScaffold
 import com.qtide.app.ui.components.QtideSnackbarHost
 import com.qtide.app.ui.components.SectionHeader
+import com.qtide.app.ui.components.ServiceUiOrder
 import com.qtide.app.ui.components.StatusDot
+import com.qtide.app.ui.components.StatusTone
 import com.qtide.app.ui.components.TextActionButton
 import com.qtide.app.ui.components.formatBytes
 import com.qtide.app.ui.components.formatClockSeconds
@@ -88,8 +93,9 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 // ---------------------------------------------------------------------------------------------
-// Test catalogue: one flat row per source (Mochy, BitChord, LastWave, Deezer, Qobuz, Tidal)
-// with 2-3 compact tonal buttons, 15 tests in total. Order is the "Run all" order.
+// Test catalogue: one flat row per source (Mochy, BitChord, LastWave, Deeza, Kobuz, Tydal,
+// Appel Music, Amazin Music) with compact tonal buttons, 19 tests in total. Order is the
+// "Run all" order.
 // ---------------------------------------------------------------------------------------------
 
 internal enum class DiagTest(
@@ -111,7 +117,21 @@ internal enum class DiagTest(
     QOBUZ_STREAM(R.string.diagnostics_test_stream, R.string.diagnostics_prefix_qobuz_stream),
     TIDAL_SEARCH(R.string.diagnostics_test_search, R.string.diagnostics_prefix_tidal_search),
     TIDAL_STREAM(R.string.diagnostics_test_stream, R.string.diagnostics_prefix_tidal_stream),
+    APPLE_SEARCH(R.string.diagnostics_test_search, R.string.diagnostics_prefix_apple_search),
+    APPLE_STREAM(R.string.diagnostics_test_stream, R.string.diagnostics_prefix_apple_stream),
+    AMAZON_SEARCH(R.string.diagnostics_test_search, R.string.diagnostics_prefix_amazon_search),
+    AMAZON_STREAM(R.string.diagnostics_test_stream, R.string.diagnostics_prefix_amazon_stream),
 }
+
+/** Outcome of one test block: OK, a usable warning (sign-in, empty search) or a failure. */
+internal enum class DiagLevel { OK, WARN, FAIL }
+
+internal data class DiagResult(
+    val test: DiagTest,
+    val lines: List<String>,
+    val level: DiagLevel,
+    val durationMs: Long,
+)
 
 internal enum class DiagSource(val label: String, val glyph: BrandGlyph, val tests: List<DiagTest>) {
     MOCHY(
@@ -143,6 +163,16 @@ internal enum class DiagSource(val label: String, val glyph: BrandGlyph, val tes
         label = "Tydal",
         glyph = BrandGlyph.TIDAL,
         tests = listOf(DiagTest.TIDAL_SEARCH, DiagTest.TIDAL_STREAM),
+    ),
+    APPLE(
+        label = Service.APPLE.brandName,
+        glyph = BrandGlyph.APPLE,
+        tests = listOf(DiagTest.APPLE_SEARCH, DiagTest.APPLE_STREAM),
+    ),
+    AMAZON(
+        label = Service.AMAZON.brandName,
+        glyph = BrandGlyph.AMAZON,
+        tests = listOf(DiagTest.AMAZON_SEARCH, DiagTest.AMAZON_STREAM),
     ),
 }
 
@@ -210,17 +240,39 @@ private const val DIAG_QUERY = "Daft%20Punk%20Harder%20Better%20Faster%20Stronge
 // Individual tests (each appends result lines to `out`; all run on Dispatchers.IO)
 // ---------------------------------------------------------------------------------------------
 
-/** Parses a `/tracks` search response and appends the standard "first track" line. */
+/** Search outcome plus the level shown on the result block. */
+private data class SearchResult(val id: String?, val level: DiagLevel)
+
+/**
+ * Maps a failed HTTP response to a result level: a 404 `signed_out` gets a dedicated
+ * "not signed in" line (warning), every other status keeps the raw code + body preview.
+ */
+private fun httpFailure(
+    context: Context,
+    out: MutableList<String>,
+    prefix: String,
+    resp: HttpResp,
+): SearchResult {
+    if (resp.code == 404 && resp.bodyText.contains("signed_out")) {
+        out += context.getString(R.string.diagnostics_error_signed_out, prefix)
+        return SearchResult(null, DiagLevel.WARN)
+    }
+    out += context.getString(R.string.diagnostics_search_http, prefix, resp.code, resp.bodyText.take(120))
+    return SearchResult(null, DiagLevel.FAIL)
+}
+
+/**
+ * Parses a `/tracks` search response and appends the standard "first track" line, plus an
+ * optional extra row line (quality/format details for the rich service searches).
+ */
 private fun searchLines(
     context: Context,
     out: MutableList<String>,
     prefix: String,
     resp: HttpResp,
-): String? {
-    if (resp.code != 200) {
-        out += context.getString(R.string.diagnostics_search_http, prefix, resp.code, resp.bodyText.take(120))
-        return null
-    }
+    firstRow: ((JSONObject) -> String)? = null,
+): SearchResult {
+    if (resp.code != 200) return httpFailure(context, out, prefix, resp)
     val arr = JSONObject(resp.bodyText).optJSONArray("tracks")
     val n = arr?.length() ?: 0
     val first = if (n > 0) arr?.optJSONObject(0) else null
@@ -234,25 +286,27 @@ private fun searchLines(
             first.optString("artist"),
             id,
         )
-    } else {
-        out += context.getString(R.string.diagnostics_search_empty, prefix)
+        firstRow?.let { out += it(first) }
+        return SearchResult(id, DiagLevel.OK)
     }
-    return id
+    out += context.getString(R.string.diagnostics_search_empty, prefix)
+    return SearchResult(null, DiagLevel.WARN)
 }
 
-private fun mochyManifest(context: Context, out: MutableList<String>, base: String) {
+private fun mochyManifest(context: Context, out: MutableList<String>, base: String): DiagLevel {
     val m = fetch("$base/deezer/manifest.json")
     if (m.code == 200) {
         val j = JSONObject(m.bodyText)
         val arr = j.optJSONArray("resources")
         val res = if (arr != null) (0 until arr.length()).joinToString(",") { arr.optString(it) } else ""
         out += context.getString(R.string.diagnostics_mochy_manifest, m.code, j.optString("id"), res)
-    } else {
-        out += context.getString(R.string.diagnostics_mochy_manifest_http, m.code, m.bodyText.take(120))
+        return DiagLevel.OK
     }
+    out += context.getString(R.string.diagnostics_mochy_manifest_http, m.code, m.bodyText.take(120))
+    return DiagLevel.FAIL
 }
 
-private fun mochySearch(context: Context, out: MutableList<String>, base: String) {
+private fun mochySearch(context: Context, out: MutableList<String>, base: String): DiagLevel {
     // Mochy sends "<artist> <title>"; the dummy backend echoes every split and the exact one must be there.
     val prefix = context.getString(R.string.diagnostics_prefix_search)
     val s = fetch("$base/deezer/search?q=$DIAG_QUERY&quality=lossless&atmos=auto")
@@ -261,8 +315,8 @@ private fun mochySearch(context: Context, out: MutableList<String>, base: String
         val n = arr?.length() ?: 0
         val match = (0 until n).mapNotNull { arr?.optJSONObject(it) }
             .firstOrNull { it.optString("artist") == "Daft Punk" && it.optString("title") == "Harder Better Faster Stronger" }
-        out += if (match != null) {
-            context.getString(
+        if (match != null) {
+            out += context.getString(
                 R.string.diagnostics_search_match,
                 prefix,
                 s.code,
@@ -271,19 +325,20 @@ private fun mochySearch(context: Context, out: MutableList<String>, base: String
                 match.optString("artist"),
                 match.optString("id"),
             )
-        } else {
-            context.getString(R.string.diagnostics_search_no_match, prefix, s.code, n)
+            return DiagLevel.OK
         }
-    } else {
-        out += context.getString(R.string.diagnostics_search_http, prefix, s.code, s.bodyText.take(120))
+        out += context.getString(R.string.diagnostics_search_no_match, prefix, s.code, n)
+        return DiagLevel.WARN
     }
+    out += context.getString(R.string.diagnostics_search_http, prefix, s.code, s.bodyText.take(120))
+    return DiagLevel.FAIL
 }
 
-private fun mochyStream(context: Context, out: MutableList<String>, base: String) {
+private fun mochyStream(context: Context, out: MutableList<String>, base: String): DiagLevel {
     val s = fetch("$base/deezer/stream/dummy-1?quality=lossless")
     if (s.code != 200) {
         out += context.getString(R.string.diagnostics_mochy_stream_http, s.code, s.bodyText.take(120))
-        return
+        return DiagLevel.FAIL
     }
     val j = JSONObject(s.bodyText)
     val url = j.optString("url").takeIf(::isLocalUrl)
@@ -297,7 +352,7 @@ private fun mochyStream(context: Context, out: MutableList<String>, base: String
     if (url == null) {
         out += context.getString(R.string.diagnostics_range_no_url)
         out += context.getString(R.string.diagnostics_head_no_url)
-        return
+        return DiagLevel.WARN
     }
     // Range + HEAD checks on the resolved local audio URL.
     val r = fetch(url, mapOf("Range" to "bytes=0-1023"))
@@ -321,6 +376,7 @@ private fun mochyStream(context: Context, out: MutableList<String>, base: String
         h.headers["content-length"].orEmpty(),
         h.headers["content-type"].orEmpty(),
     )
+    return if (r.code in 200..206 && bad.code == 416 && h.code == 200) DiagLevel.OK else DiagLevel.WARN
 }
 
 /**
@@ -328,7 +384,7 @@ private fun mochyStream(context: Context, out: MutableList<String>, base: String
  * without any auth headers and expects 401 `missing` when the flag is on (200 when off).
  * Mochy's own search must stay 200 either way.
  */
-private fun bitchordAuth(context: Context, out: MutableList<String>, base: String) {
+private fun bitchordAuth(context: Context, out: MutableList<String>, base: String): DiagLevel {
     val prefix = context.getString(R.string.diagnostics_prefix_bitchord_auth)
     val manifest = fetch("$base/bc/deezer/manifest.json")
     var flag: Boolean? = null
@@ -352,6 +408,8 @@ private fun bitchordAuth(context: Context, out: MutableList<String>, base: Strin
         ""
     }
     val mochy = fetch("$base/deezer/search?q=test&quality=lossless")
+    val expectedOk = (flag == true && search.code == 401 && code == "missing") ||
+        (flag == false && search.code == 200)
     val verdict = when {
         flag == true && search.code == 401 && code == "missing" ->
             context.getString(R.string.diagnostics_bitchord_auth_ok_on)
@@ -370,21 +428,19 @@ private fun bitchordAuth(context: Context, out: MutableList<String>, base: Strin
         codeSuffix,
         mochy.code,
     )
+    return if (expectedOk) DiagLevel.OK else DiagLevel.FAIL
 }
 
-private fun bitchordSearch(context: Context, out: MutableList<String>, base: String) {
+private fun bitchordSearch(context: Context, out: MutableList<String>, base: String): SearchResult {
     val prefix = context.getString(R.string.diagnostics_prefix_bitchord_search)
     val s = fetch("$base/bc/deezer/search?q=$DIAG_QUERY&quality=lossless")
-    searchLines(context, out, prefix, s)
+    return searchLines(context, out, prefix, s)
 }
 
-private fun bitchordStream(context: Context, out: MutableList<String>, base: String) {
+private fun bitchordStream(context: Context, out: MutableList<String>, base: String): DiagLevel {
     val prefix = context.getString(R.string.diagnostics_prefix_bitchord_stream)
     val s = fetch("$base/bc/deezer/stream/dummy-1?quality=lossless")
-    if (s.code != 200) {
-        out += context.getString(R.string.diagnostics_search_http, prefix, s.code, s.bodyText.take(120))
-        return
-    }
+    if (s.code != 200) return httpFailure(context, out, prefix, s).level
     val j = JSONObject(s.bodyText)
     out += context.getString(
         R.string.diagnostics_bitchord_stream_line,
@@ -393,13 +449,14 @@ private fun bitchordStream(context: Context, out: MutableList<String>, base: Str
         j.optString("codec"),
         j.optBoolean("encrypted").toString(),
     )
+    return DiagLevel.OK
 }
 
-private fun lastwaveManifest(context: Context, out: MutableList<String>, base: String) {
+private fun lastwaveManifest(context: Context, out: MutableList<String>, base: String): DiagLevel {
     val m = fetch("$base/lw/deezer/manifest.json")
     if (m.code != 200) {
         out += context.getString(R.string.diagnostics_lastwave_manifest_http, m.code, m.bodyText.take(120))
-        return
+        return DiagLevel.FAIL
     }
     val j = JSONObject(m.bodyText)
     val arr = j.optJSONArray("resources")
@@ -410,21 +467,19 @@ private fun lastwaveManifest(context: Context, out: MutableList<String>, base: S
         .joinToString(",")
         .ifEmpty { "none" }
     out += context.getString(R.string.diagnostics_lastwave_manifest, m.code, j.optString("id"), res, leaked)
+    return if (leaked == "none") DiagLevel.OK else DiagLevel.FAIL
 }
 
-private fun lastwaveSearch(context: Context, out: MutableList<String>, base: String) {
+private fun lastwaveSearch(context: Context, out: MutableList<String>, base: String): SearchResult {
     val prefix = context.getString(R.string.diagnostics_prefix_lastwave_search)
     val s = fetch("$base/lw/deezer/search?q=$DIAG_QUERY&quality=lossless&atmos=auto")
-    if (s.code != 200) {
-        out += context.getString(R.string.diagnostics_search_http, prefix, s.code, s.bodyText.take(120))
-        return
-    }
+    if (s.code != 200) return httpFailure(context, out, prefix, s)
     val arr = JSONObject(s.bodyText).optJSONArray("tracks")
     val n = arr?.length() ?: 0
     val first = if (n > 0) arr?.optJSONObject(0) else null
     if (first == null) {
         out += context.getString(R.string.diagnostics_search_empty, prefix)
-        return
+        return SearchResult(null, DiagLevel.WARN)
     }
     out += context.getString(
         R.string.diagnostics_search_first,
@@ -441,15 +496,13 @@ private fun lastwaveSearch(context: Context, out: MutableList<String>, base: Str
         first.optString("audioMode"),
         first.optBoolean("atmos").toString(),
     )
+    return SearchResult(first.optString("id").takeIf { it.isNotBlank() }, DiagLevel.OK)
 }
 
-private fun lastwaveStream(context: Context, out: MutableList<String>, base: String) {
+private fun lastwaveStream(context: Context, out: MutableList<String>, base: String): DiagLevel {
     val prefix = context.getString(R.string.diagnostics_prefix_lastwave_stream)
     val s = fetch("$base/lw/deezer/stream/dummy-1?quality=lossless&atmos=none")
-    if (s.code != 200) {
-        out += context.getString(R.string.diagnostics_search_http, prefix, s.code, s.bodyText.take(120))
-        return
-    }
+    if (s.code != 200) return httpFailure(context, out, prefix, s).level
     val j = JSONObject(s.bodyText)
     out += context.getString(
         R.string.diagnostics_lastwave_stream_line,
@@ -460,9 +513,10 @@ private fun lastwaveStream(context: Context, out: MutableList<String>, base: Str
         j.optString("audioMode"),
         j.optBoolean("atmos").toString(),
     )
+    return DiagLevel.OK
 }
 
-private fun deezerSearch(context: Context, out: MutableList<String>, base: String): String? {
+private fun deezerSearch(context: Context, out: MutableList<String>, base: String): SearchResult {
     val prefix = context.getString(R.string.diagnostics_prefix_deezer_search)
     val s = fetch("$base/deezer/search?q=$DIAG_QUERY&quality=lossless")
     return searchLines(context, out, prefix, s)
@@ -473,14 +527,11 @@ private fun deezerSearch(context: Context, out: MutableList<String>, base: Strin
  * and reports format/codec plus the actual byte size so a 30 s preview (small file) can
  * never pass as a full track.
  */
-private fun deezerStream(context: Context, out: MutableList<String>, base: String, trackId: String) {
+private fun deezerStream(context: Context, out: MutableList<String>, base: String, trackId: String): DiagLevel {
     val prefix = context.getString(R.string.diagnostics_prefix_deezer_stream)
     val started = System.currentTimeMillis()
     val s = fetch("$base/deezer/stream/$trackId?quality=lossless")
-    if (s.code != 200) {
-        out += context.getString(R.string.diagnostics_search_http, prefix, s.code, s.bodyText.take(120))
-        return
-    }
+    if (s.code != 200) return httpFailure(context, out, prefix, s).level
     val j = JSONObject(s.bodyText)
     val url = j.optString("url").takeIf(::isLocalUrl)
     val codec = j.optString("codec")
@@ -493,34 +544,32 @@ private fun deezerStream(context: Context, out: MutableList<String>, base: Strin
         j.optInt("sampleRate"),
         j.optInt("bitDepth"),
     )
-    if (url != null) {
-        val head = fetch(url, method = "HEAD")
-        val size = head.headers["content-length"]?.toLongOrNull() ?: 0L
-        val took = System.currentTimeMillis() - started
-        val mb = size / 1024.0 / 1024.0
-        val verdictRes = if (size >= 1_000_000L) {
-            R.string.diagnostics_deezer_file_verdict_ok
-        } else {
-            R.string.diagnostics_deezer_file_verdict_small
-        }
-        val verdict = context.getString(verdictRes)
-        out += context.getString(R.string.diagnostics_deezer_file_line, verdict, mb, codec, took)
+    if (url == null) return DiagLevel.WARN
+    val head = fetch(url, method = "HEAD")
+    val size = head.headers["content-length"]?.toLongOrNull() ?: 0L
+    val took = System.currentTimeMillis() - started
+    val mb = size / 1024.0 / 1024.0
+    val full = size >= 1_000_000L
+    val verdictRes = if (full) {
+        R.string.diagnostics_deezer_file_verdict_ok
+    } else {
+        R.string.diagnostics_deezer_file_verdict_small
     }
+    val verdict = context.getString(verdictRes)
+    out += context.getString(R.string.diagnostics_deezer_file_line, verdict, mb, codec, took)
+    return if (full) DiagLevel.OK else DiagLevel.WARN
 }
 
-private fun qobuzSearch(context: Context, out: MutableList<String>, base: String): String? {
+private fun qobuzSearch(context: Context, out: MutableList<String>, base: String): SearchResult {
     val prefix = context.getString(R.string.diagnostics_prefix_qobuz_search)
     val s = fetch("$base/qobuz/search?q=$DIAG_QUERY&quality=hires")
     return searchLines(context, out, prefix, s)
 }
 
-private fun qobuzStream(context: Context, out: MutableList<String>, base: String, trackId: String) {
+private fun qobuzStream(context: Context, out: MutableList<String>, base: String, trackId: String): DiagLevel {
     val prefix = context.getString(R.string.diagnostics_prefix_qobuz_stream)
     val s = fetch("$base/qobuz/stream/$trackId?quality=hires")
-    if (s.code != 200) {
-        out += context.getString(R.string.diagnostics_search_http, prefix, s.code, s.bodyText.take(120))
-        return
-    }
+    if (s.code != 200) return httpFailure(context, out, prefix, s).level
     val j = JSONObject(s.bodyText)
     val url = j.optString("url").takeIf(::isLocalUrl)
     out += context.getString(
@@ -533,31 +582,28 @@ private fun qobuzStream(context: Context, out: MutableList<String>, base: String
         j.optInt("bitDepth"),
         j.optString("manifest"),
     )
-    if (url != null) {
-        // Range checks on the resolved local stream URL.
-        val r = fetch(url, mapOf("Range" to "bytes=0-1023"))
-        out += context.getString(
-            R.string.diagnostics_qobuz_range_first,
-            r.code,
-            r.headers["content-range"].orEmpty(),
-            r.bytesRead,
-        )
-        val bad = fetch(url, mapOf("Range" to "bytes=999999999-"))
-        out += context.getString(
-            R.string.diagnostics_qobuz_range_second,
-            bad.code,
-            bad.headers["content-range"].orEmpty(),
-        )
-    }
+    if (url == null) return DiagLevel.WARN
+    // Range checks on the resolved local stream URL.
+    val r = fetch(url, mapOf("Range" to "bytes=0-1023"))
+    out += context.getString(
+        R.string.diagnostics_qobuz_range_first,
+        r.code,
+        r.headers["content-range"].orEmpty(),
+        r.bytesRead,
+    )
+    val bad = fetch(url, mapOf("Range" to "bytes=999999999-"))
+    out += context.getString(
+        R.string.diagnostics_qobuz_range_second,
+        bad.code,
+        bad.headers["content-range"].orEmpty(),
+    )
+    return if (r.code in 200..206 && bad.code == 416) DiagLevel.OK else DiagLevel.WARN
 }
 
-private fun tidalSearch(context: Context, out: MutableList<String>, base: String): String? {
+private fun tidalSearch(context: Context, out: MutableList<String>, base: String): SearchResult {
     val prefix = context.getString(R.string.diagnostics_prefix_tidal_search)
     val s = fetch("$base/tidal/search?q=$DIAG_QUERY&quality=hires")
-    if (s.code != 200) {
-        out += context.getString(R.string.diagnostics_search_http, prefix, s.code, s.bodyText.take(120))
-        return null
-    }
+    if (s.code != 200) return httpFailure(context, out, prefix, s)
     val arr = JSONObject(s.bodyText).optJSONArray("tracks")
     val n = arr?.length() ?: 0
     val first = if (n > 0) arr?.optJSONObject(0) else null
@@ -587,19 +633,16 @@ private fun tidalSearch(context: Context, out: MutableList<String>, base: String
             (first.optJSONArray("audioModes")?.toString() ?: "null"),
             first.optBoolean("atmos").toString(),
         )
-    } else {
-        out += context.getString(R.string.diagnostics_search_empty, prefix)
+        return SearchResult(id, DiagLevel.OK)
     }
-    return id
+    out += context.getString(R.string.diagnostics_search_empty, prefix)
+    return SearchResult(null, DiagLevel.WARN)
 }
 
-private fun tidalStream(context: Context, out: MutableList<String>, base: String, trackId: String) {
+private fun tidalStream(context: Context, out: MutableList<String>, base: String, trackId: String): DiagLevel {
     val prefix = context.getString(R.string.diagnostics_prefix_tidal_stream)
     val s = fetch("$base/tidal/stream/$trackId?quality=hires&atmos=auto")
-    if (s.code != 200) {
-        out += context.getString(R.string.diagnostics_search_http, prefix, s.code, s.bodyText.take(120))
-        return
-    }
+    if (s.code != 200) return httpFailure(context, out, prefix, s).level
     val j = JSONObject(s.bodyText)
     val url = j.optString("url").takeIf(::isLocalUrl)
     val manifest = j.optString("manifest")
@@ -634,10 +677,114 @@ private fun tidalStream(context: Context, out: MutableList<String>, base: String
             xml.contains("data:").toString(),
         )
     }
+    return if (url != null) DiagLevel.OK else DiagLevel.WARN
 }
+
+/**
+ * Appel Music / Amazin Music catalogue search: first row plus its quality tags (format,
+ * catalogue quality, audio mode, Atmos) so search badges can be verified at a glance.
+ */
+private fun serviceSearch(
+    context: Context,
+    out: MutableList<String>,
+    base: String,
+    service: Service,
+    prefix: String,
+    quality: String,
+): SearchResult {
+    val s = fetch("$base/${service.slug}/search?q=$DIAG_QUERY&quality=$quality&atmos=auto")
+    return searchLines(context, out, prefix, s) { row ->
+        context.getString(
+            R.string.diagnostics_service_first_row,
+            service.brandName,
+            row.optString("format"),
+            row.optString("audioQuality"),
+            row.optString("audioMode"),
+            row.optBoolean("atmos").toString(),
+        )
+    }
+}
+
+/**
+ * Appel Music / Amazin Music stream resolve: reports the rendition the backend actually
+ * grants (format/codec/container/quality/Atmos/sample rate/bit depth). It only resolves the
+ * local media URL, so it stays fast and never triggers a full track download.
+ */
+private fun serviceStream(
+    context: Context,
+    out: MutableList<String>,
+    base: String,
+    service: Service,
+    prefix: String,
+    quality: String,
+    trackId: String,
+): DiagLevel {
+    val s = fetch("$base/${service.slug}/stream/$trackId?quality=$quality&atmos=auto")
+    if (s.code != 200) return httpFailure(context, out, prefix, s).level
+    val j = JSONObject(s.bodyText)
+    val url = j.optString("url").takeIf(::isLocalUrl)
+    out += context.getString(
+        R.string.diagnostics_service_stream_line,
+        prefix,
+        j.optString("format"),
+        j.optString("codec"),
+        j.optString("container"),
+        j.optString("quality"),
+        j.optString("audioQuality"),
+        j.optString("audioMode"),
+        j.optBoolean("atmos").toString(),
+        j.optInt("sampleRate"),
+        j.optInt("bitDepth"),
+    )
+    return if (url != null) DiagLevel.OK else DiagLevel.WARN
+}
+
+private fun appleSearch(context: Context, out: MutableList<String>, base: String): SearchResult =
+    serviceSearch(
+        context = context,
+        out = out,
+        base = base,
+        service = Service.APPLE,
+        prefix = context.getString(R.string.diagnostics_prefix_apple_search),
+        quality = "hires",
+    )
+
+private fun appleStream(context: Context, out: MutableList<String>, base: String, trackId: String): DiagLevel =
+    serviceStream(
+        context = context,
+        out = out,
+        base = base,
+        service = Service.APPLE,
+        prefix = context.getString(R.string.diagnostics_prefix_apple_stream),
+        quality = "hires",
+        trackId = trackId,
+    )
+
+private fun amazonSearch(context: Context, out: MutableList<String>, base: String): SearchResult =
+    serviceSearch(
+        context = context,
+        out = out,
+        base = base,
+        service = Service.AMAZON,
+        prefix = context.getString(R.string.diagnostics_prefix_amazon_search),
+        quality = "lossless",
+    )
+
+private fun amazonStream(context: Context, out: MutableList<String>, base: String, trackId: String): DiagLevel =
+    serviceStream(
+        context = context,
+        out = out,
+        base = base,
+        service = Service.AMAZON,
+        prefix = context.getString(R.string.diagnostics_prefix_amazon_stream),
+        quality = "lossless",
+        trackId = trackId,
+    )
 
 internal data class TestOutcome(
     val lines: List<String>,
+    val level: DiagLevel = DiagLevel.OK,
+    val durationMs: Long = 0L,
     val trackIds: Map<Service, String> = emptyMap(),
 )
 
@@ -647,60 +794,100 @@ internal suspend fun executeTest(
     base: String,
     trackIds: Map<Service, String>,
 ): TestOutcome = withContext(Dispatchers.IO) {
+    val started = System.currentTimeMillis()
     val out = ArrayList<String>()
     var ids = trackIds
-    try {
+
+    // Stream tests reuse the track id from an earlier Search; when none is cached they run
+    // the matching search themselves so a single tap on "Stream" always works.
+    fun streamLevel(
+        service: Service,
+        search: () -> SearchResult,
+        stream: (String) -> DiagLevel,
+    ): DiagLevel {
+        ids[service]?.let { return stream(it) }
+        val result = search()
+        val id = result.id ?: run {
+            out += context.getString(
+                R.string.diagnostics_stream_no_result,
+                context.getString(test.prefixRes),
+            )
+            return if (result.level == DiagLevel.FAIL) DiagLevel.FAIL else DiagLevel.WARN
+        }
+        ids = ids + (service to id)
+        return stream(id)
+    }
+
+    val level = try {
         when (test) {
             DiagTest.MOCHY_MANIFEST -> mochyManifest(context, out, base)
             DiagTest.MOCHY_SEARCH -> mochySearch(context, out, base)
             DiagTest.MOCHY_STREAM -> mochyStream(context, out, base)
             DiagTest.BITCHORD_AUTH -> bitchordAuth(context, out, base)
-            DiagTest.BITCHORD_SEARCH -> bitchordSearch(context, out, base)
+            DiagTest.BITCHORD_SEARCH -> bitchordSearch(context, out, base).level
             DiagTest.BITCHORD_STREAM -> bitchordStream(context, out, base)
             DiagTest.LASTWAVE_MANIFEST -> lastwaveManifest(context, out, base)
-            DiagTest.LASTWAVE_SEARCH -> lastwaveSearch(context, out, base)
+            DiagTest.LASTWAVE_SEARCH -> lastwaveSearch(context, out, base).level
             DiagTest.LASTWAVE_STREAM -> lastwaveStream(context, out, base)
             DiagTest.DEEZER_SEARCH -> {
-                deezerSearch(context, out, base)?.let { ids = ids + (Service.DEEZER to it) }
+                val r = deezerSearch(context, out, base)
+                r.id?.let { ids = ids + (Service.DEEZER to it) }
+                r.level
             }
-            DiagTest.DEEZER_STREAM -> {
-                val id = ids[Service.DEEZER]
-                if (id == null) {
-                    out += context.getString(R.string.diagnostics_deezer_stream_need_search)
-                } else {
-                    deezerStream(context, out, base, id)
-                }
-            }
+            DiagTest.DEEZER_STREAM -> streamLevel(
+                Service.DEEZER,
+                search = { deezerSearch(context, out, base) },
+                stream = { deezerStream(context, out, base, it) },
+            )
             DiagTest.QOBUZ_SEARCH -> {
-                qobuzSearch(context, out, base)?.let { ids = ids + (Service.QOBUZ to it) }
+                val r = qobuzSearch(context, out, base)
+                r.id?.let { ids = ids + (Service.QOBUZ to it) }
+                r.level
             }
-            DiagTest.QOBUZ_STREAM -> {
-                val id = ids[Service.QOBUZ]
-                if (id == null) {
-                    out += context.getString(R.string.diagnostics_qobuz_stream_need_search)
-                } else {
-                    qobuzStream(context, out, base, id)
-                }
-            }
+            DiagTest.QOBUZ_STREAM -> streamLevel(
+                Service.QOBUZ,
+                search = { qobuzSearch(context, out, base) },
+                stream = { qobuzStream(context, out, base, it) },
+            )
             DiagTest.TIDAL_SEARCH -> {
-                tidalSearch(context, out, base)?.let { ids = ids + (Service.TIDAL to it) }
+                val r = tidalSearch(context, out, base)
+                r.id?.let { ids = ids + (Service.TIDAL to it) }
+                r.level
             }
-            DiagTest.TIDAL_STREAM -> {
-                val id = ids[Service.TIDAL]
-                if (id == null) {
-                    out += context.getString(R.string.diagnostics_tidal_stream_need_search)
-                } else {
-                    tidalStream(context, out, base, id)
-                }
+            DiagTest.TIDAL_STREAM -> streamLevel(
+                Service.TIDAL,
+                search = { tidalSearch(context, out, base) },
+                stream = { tidalStream(context, out, base, it) },
+            )
+            DiagTest.APPLE_SEARCH -> {
+                val r = appleSearch(context, out, base)
+                r.id?.let { ids = ids + (Service.APPLE to it) }
+                r.level
             }
+            DiagTest.APPLE_STREAM -> streamLevel(
+                Service.APPLE,
+                search = { appleSearch(context, out, base) },
+                stream = { appleStream(context, out, base, it) },
+            )
+            DiagTest.AMAZON_SEARCH -> {
+                val r = amazonSearch(context, out, base)
+                r.id?.let { ids = ids + (Service.AMAZON to it) }
+                r.level
+            }
+            DiagTest.AMAZON_STREAM -> streamLevel(
+                Service.AMAZON,
+                search = { amazonSearch(context, out, base) },
+                stream = { amazonStream(context, out, base, it) },
+            )
         }
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
         out += errorLine(context, context.getString(test.prefixRes), e)
+        DiagLevel.FAIL
     }
     val changed = ids.filter { (service, id) -> trackIds[service] != id }
-    TestOutcome(out, changed)
+    TestOutcome(out, level, System.currentTimeMillis() - started, changed)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -731,6 +918,8 @@ fun DiagnosticsScreen(
     val state by ServerController.state.collectAsStateWithLifecycle()
     val logEntries by container.log.entries.collectAsStateWithLifecycle()
     val stats by container.serverStats.state.collectAsStateWithLifecycle()
+    val settingsRevision by container.settings.revision.collectAsStateWithLifecycle()
+    val health by container.accountHealth.state.collectAsStateWithLifecycle()
     val running = state is ServerState.Running
     val port = (state as? ServerState.Running)?.port ?: container.settings.port
     // One-second tick so the uptime and summary stay live; startedAt itself only changes on a
@@ -758,6 +947,7 @@ fun DiagnosticsScreen(
     var confirmReset by rememberSaveable { mutableStateOf(false) }
     var statsOpen by rememberSaveable { mutableStateOf(false) }
     var systemOpen by rememberSaveable { mutableStateOf(false) }
+    var accountsOpen by rememberSaveable { mutableStateOf(false) }
     var pendingReport by rememberSaveable { mutableStateOf("") }
     // Background diagnostics (battery exemption, notifications, memory, exit reasons); refresh
     // whenever the server state changes or a test run finishes.
@@ -774,7 +964,7 @@ fun DiagnosticsScreen(
     fun buildReport(): String = SupportReport.build(
         serverLine = stateText,
         pathKey = pathKey,
-        results = results.toList(),
+        results = results.flatMap { it.lines },
         problems = logEntries.filter { it.level == LogLevel.WARN || it.level == LogLevel.ERROR }.takeLast(10),
         recentErrorsHeader = reportRecentErrors,
         systemLines = systemLines,
@@ -809,6 +999,48 @@ fun DiagnosticsScreen(
             .filter { it.level == LogLevel.WARN || it.level == LogLevel.ERROR }
             .takeLast(3)
     }
+    val accounts = remember(settingsRevision, health) {
+        ServiceUiOrder.map { service ->
+            val stored = container.settings.storedAccount(service)
+            val record = health.records[service]
+            when {
+                stored == null -> AccountSummary(
+                    service = service,
+                    label = context.getString(R.string.diagnostics_account_signed_out),
+                    detail = null,
+                    tone = StatusTone.STOPPED,
+                )
+                service in health.verifying -> AccountSummary(
+                    service = service,
+                    label = stored.label,
+                    detail = context.getString(R.string.diagnostics_account_checking),
+                    tone = StatusTone.STARTING,
+                )
+                record?.status == HealthStatus.NEEDS_REAUTH -> AccountSummary(
+                    service = service,
+                    label = stored.label,
+                    detail = record.message?.take(140) ?: context.getString(R.string.diagnostics_account_needs_reauth),
+                    tone = StatusTone.WARNING,
+                )
+                record?.status == HealthStatus.ERROR -> AccountSummary(
+                    service = service,
+                    label = stored.label,
+                    detail = record.message?.take(140) ?: context.getString(R.string.diagnostics_account_error),
+                    tone = StatusTone.ERROR,
+                )
+                else -> AccountSummary(
+                    service = service,
+                    label = stored.label,
+                    detail = listOfNotNull(stored.plan, stored.country, stored.qualitySummary)
+                        .filter { it.isNotBlank() }
+                        .joinToString(" · ")
+                        .takeIf { it.isNotEmpty() },
+                    tone = StatusTone.RUNNING,
+                )
+            }
+        }
+    }
+    val connectedAccounts = accounts.count { it.tone == StatusTone.RUNNING }
     val hasResults = results.isNotEmpty()
 
     QtideScaffold(
@@ -872,6 +1104,55 @@ fun DiagnosticsScreen(
             )
             QtideDivider(modifier = Modifier.padding(top = 12.dp))
 
+            // --- Accounts: connection + verification state per service --------------------
+            ExpandableRow(
+                title = stringResource(R.string.diagnostics_accounts_section),
+                expanded = accountsOpen,
+                onToggle = { accountsOpen = !accountsOpen },
+                trailing = {
+                    Text(
+                        text = stringResource(
+                            R.string.diagnostics_accounts_count,
+                            connectedAccounts,
+                            accounts.size,
+                        ),
+                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                },
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    accounts.forEachIndexed { index, account ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            BrandTile(glyph = BrandGlyph.of(account.service), size = 32.dp)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = account.service.brandName,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                Text(
+                                    text = listOfNotNull(account.label, account.detail).joinToString(" · "),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            StatusDot(color = statusColors(account.tone).dot)
+                        }
+                        if (index < accounts.lastIndex) QtideDivider()
+                    }
+                }
+            }
+            QtideDivider()
+
             // --- System / background: battery exemption, memory, last process exits ---------
             ExpandableRow(
                 title = stringResource(R.string.diagnostics_system_section),
@@ -902,6 +1183,14 @@ fun DiagnosticsScreen(
                     )
                 },
             )
+            if (runAllActive && runAllTotal > 0) {
+                LinearProgressIndicator(
+                    progress = { runAllDone.toFloat() / runAllTotal.toFloat() },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 4.dp, end = 4.dp, bottom = 4.dp),
+                )
+            }
             DiagSource.entries.forEach { source ->
                 SourceBlock(
                     source = source,
@@ -952,6 +1241,20 @@ fun DiagnosticsScreen(
                     }
                 },
             )
+            if (hasResults) {
+                val okCount = results.count { it.level == DiagLevel.OK }
+                val warnCount = results.count { it.level == DiagLevel.WARN }
+                val failCount = results.count { it.level == DiagLevel.FAIL }
+                Row(
+                    modifier = Modifier.padding(start = 4.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    ResultCount(StatusTone.RUNNING, okCount, stringResource(R.string.diagnostics_summary_passed))
+                    ResultCount(StatusTone.WARNING, warnCount, stringResource(R.string.diagnostics_summary_warnings))
+                    ResultCount(StatusTone.ERROR, failCount, stringResource(R.string.diagnostics_summary_failed))
+                }
+            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -960,11 +1263,15 @@ fun DiagnosticsScreen(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 if (hasResults) {
-                    results.forEach { line ->
-                        AnimatedResultLine(
-                            text = LogMasker.mask(line, listOf(pathKey)),
+                    results.forEachIndexed { index, result ->
+                        ResultBlock(
+                            result = result,
+                            maskedLines = result.lines.map { LogMasker.mask(it, listOf(pathKey)) },
                             style = monospaceStyle,
                         )
+                        if (index < results.lastIndex) {
+                            QtideDivider(modifier = Modifier.padding(vertical = 6.dp))
+                        }
                     }
                 } else {
                     Text(
@@ -1122,6 +1429,80 @@ fun DiagnosticsScreen(
             },
             onDismiss = { confirmReset = false },
         )
+    }
+}
+
+/** One row of the Accounts summary: service, account line(s) and status tone. */
+private data class AccountSummary(
+    val service: Service,
+    val label: String,
+    val detail: String?,
+    val tone: StatusTone,
+)
+
+@Composable
+private fun ResultCount(tone: StatusTone, count: Int, label: String) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        StatusDot(color = statusColors(tone).dot, size = 8.dp)
+        Text(
+            text = "$count $label",
+            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun ResultBlock(
+    result: DiagResult,
+    maskedLines: List<String>,
+    style: TextStyle,
+) {
+    val tone = when (result.level) {
+        DiagLevel.OK -> StatusTone.RUNNING
+        DiagLevel.WARN -> StatusTone.WARNING
+        DiagLevel.FAIL -> StatusTone.ERROR
+    }
+    val colors = statusColors(tone)
+    val levelLabel = stringResource(
+        when (result.level) {
+            DiagLevel.OK -> R.string.diagnostics_level_ok
+            DiagLevel.WARN -> R.string.diagnostics_level_warn
+            DiagLevel.FAIL -> R.string.diagnostics_level_fail
+        },
+    )
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            StatusDot(color = colors.dot, size = 8.dp)
+            Text(
+                text = stringResource(result.test.labelRes),
+                style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = levelLabel,
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.dot,
+            )
+            Text(
+                text = stringResource(R.string.diagnostics_duration_ms, result.durationMs),
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        maskedLines.forEach { line ->
+            AnimatedResultLine(
+                text = line,
+                style = style,
+            )
+        }
     }
 }
 

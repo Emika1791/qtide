@@ -144,12 +144,15 @@ is already taken, the server automatically moves to the next free port.
   both languages.
 - **Diagnostics built in** — per-service search, stream, Range and auth tests, live server
   statistics, recent errors and a secret-masked support report.
-- **Home update card** — Home watches the update state and shows a card when a release is
+- **Home update sheet** — Home watches the update state and opens a sheet when a release is
   available, downloading (with progress), ready to install or failed, with **Download**,
   **Cancel**, **Install** (opens the install-permission screen when needed), **Details** and
-  **Later**. **Later** remembers the dismissed version in `settings.updateDismissedVersion`:
-  the card stays hidden for that version and returns for a newer one; a finished download
-  always keeps **Install** visible.
+  **Later**. Automatic checks run on every cold start and every return to the app (no 24-hour
+  gap), so a newly published release opens the sheet on the next launch or resume. **Later**
+  hides the sheet for the current session only; the next foreground check shows it again, and
+  a finished download always keeps **Install** visible. Stable releases are offered by default;
+  **Settings → Updates → Pre-release updates** (off by default) opts in to pre-release builds,
+  with a note that installing pre-releases is not recommended.
 - **Guided onboarding** — seven steps: language, welcome, target apps, services, sign-in,
   optional permissions and a summary that starts the server.
 - **Support the project** — the Donate page lists verified BTC, ETH, USDT, SOL and LTC
@@ -313,9 +316,11 @@ file with the right suffix.
 
 ### Home update card and Discord
 
-- **Update card:** when a new release is published, Home shows it with **Download**, **Cancel**,
-  **Install**, **Details** and **Later**; **Later** hides that version until a newer one is
-  available, and a downloaded update keeps **Install** visible.
+- **Update sheet:** when a new release is published, Home opens it with **Download**, **Cancel**,
+  **Install**, **Details** and **Later**; checks run on every launch and return to the app,
+  **Later** hides the sheet for the current session only, and a downloaded update keeps
+  **Install** visible. Pre-releases are opt-in via **Settings → Updates → Pre-release updates**
+  (off by default, not recommended) and show a warning on the sheet and Updates page.
 - **Discord:** [discord.gg/5W4s4s4f8m](https://discord.gg/5W4s4s4f8m) — the Home row and the
   site/docs footers open or copy the invite.
 

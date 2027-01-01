@@ -14,22 +14,20 @@ data class HomeUpdateCardModel(
 
 /**
  * Pure visibility/state rules for the Home update card:
- *  - Available / Downloading / DownloadFailed / Downloaded show the card;
- *  - "Later" stores the version in `settings.updateDismissedVersion`, hiding Available and
- *    DownloadFailed for that same version (a newer version shows again);
- *  - a completed download is never hidden: the card switches to "Install" instead;
+ *  - Available / Downloading / DownloadFailed / Downloaded show the sheet;
+ *  - "Later" only hides the sheet for the current session/foreground check, never persisted:
+ *    a fresh foreground check (app restart or return to the app) shows it again;
+ *  - a completed download switches the sheet to "Install";
  *  - every other update state (idle, checking, up to date, check failed) shows nothing.
  */
 object HomeUpdateCards {
 
-    fun model(state: UpdateState, dismissedVersion: String?): HomeUpdateCardModel? = when (state) {
-        is UpdateState.Available ->
-            if (dismissedVersion == state.info.version) null
-            else HomeUpdateCardModel(
-                HomeUpdateKind.AVAILABLE,
-                state.info.version,
-                sizeBytes = state.info.apk?.size ?: 0L,
-            )
+    fun model(state: UpdateState): HomeUpdateCardModel? = when (state) {
+        is UpdateState.Available -> HomeUpdateCardModel(
+            HomeUpdateKind.AVAILABLE,
+            state.info.version,
+            sizeBytes = state.info.apk?.size ?: 0L,
+        )
         is UpdateState.Downloading -> HomeUpdateCardModel(
             HomeUpdateKind.DOWNLOADING,
             state.info.version,
@@ -42,16 +40,11 @@ object HomeUpdateCards {
             state.info.version,
             sizeBytes = state.info.apk?.size ?: 0L,
         )
-        is UpdateState.DownloadFailed ->
-            if (dismissedVersion == state.info.version) null
-            else HomeUpdateCardModel(
-                HomeUpdateKind.FAILED,
-                state.info.version,
-                sizeBytes = state.info.apk?.size ?: 0L,
-            )
+        is UpdateState.DownloadFailed -> HomeUpdateCardModel(
+            HomeUpdateKind.FAILED,
+            state.info.version,
+            sizeBytes = state.info.apk?.size ?: 0L,
+        )
         else -> null
     }
-
-    /** Value stored in `settings.updateDismissedVersion` when the user taps "Later". */
-    fun dismissedVersionAfterLater(version: String): String = version
 }

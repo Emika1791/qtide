@@ -49,10 +49,6 @@ open class HomeViewModel(app: Application) : AndroidViewModel(app) {
     /** Update lifecycle observed by the Home update card. */
     val updateState: StateFlow<UpdateState> = container.updates.state
 
-    fun autoCheckUpdatesIfDue() {
-        container.updates.autoCheckIfDue()
-    }
-
     fun downloadUpdate() {
         container.updates.download()
     }
@@ -66,11 +62,6 @@ open class HomeViewModel(app: Application) : AndroidViewModel(app) {
     fun openInstallSettings(): Boolean = container.updates.openInstallSettings()
 
     fun canInstallUpdate(): Boolean = container.updates.canInstallFromThisSource()
-
-    /** "Later": hide the Home card for this version until a newer release appears. */
-    fun dismissUpdate(version: String) {
-        settings.updateDismissedVersion = HomeUpdateCards.dismissedVersionAfterLater(version)
-    }
 
     private val registry by lazy {
         ServiceRegistry.productionBackends(

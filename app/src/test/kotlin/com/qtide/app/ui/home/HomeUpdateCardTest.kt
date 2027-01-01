@@ -9,7 +9,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Home update card state transitions, "Later" dismissal persistence rules and Discord link. */
+/** Home update card state transitions and Discord link. */
 class HomeUpdateCardTest {
 
     private fun info(version: String) = UpdateInfo(
@@ -22,15 +22,15 @@ class HomeUpdateCardTest {
 
     @Test
     fun nonActionableStatesShowNoCard() {
-        assertNull(HomeUpdateCards.model(UpdateState.Idle, null))
-        assertNull(HomeUpdateCards.model(UpdateState.Checking, null))
-        assertNull(HomeUpdateCards.model(UpdateState.UpToDate("1.4.2", 1L), null))
-        assertNull(HomeUpdateCards.model(UpdateState.CheckFailed(1L), null))
+        assertNull(HomeUpdateCards.model(UpdateState.Idle))
+        assertNull(HomeUpdateCards.model(UpdateState.Checking))
+        assertNull(HomeUpdateCards.model(UpdateState.UpToDate("1.4.2", 1L)))
+        assertNull(HomeUpdateCards.model(UpdateState.CheckFailed(1L)))
     }
 
     @Test
     fun availableShowsCardWithDownloadAction() {
-        val model = HomeUpdateCards.model(UpdateState.Available(info("1.4.2"), 1L), null)
+        val model = HomeUpdateCards.model(UpdateState.Available(info("1.4.2"), 1L))
         assertEquals(HomeUpdateKind.AVAILABLE, model?.kind)
         assertEquals("1.4.2", model?.version)
     }
@@ -38,7 +38,7 @@ class HomeUpdateCardTest {
     @Test
     fun downloadingCarriesProgress() {
         val state = UpdateState.Downloading(info("1.4.2"), bytesRead = 512L, totalBytes = 2048L)
-        val model = HomeUpdateCards.model(state, null)
+        val model = HomeUpdateCards.model(state)
         assertEquals(HomeUpdateKind.DOWNLOADING, model?.kind)
         assertEquals(512L, model?.bytesRead)
         assertEquals(2048L, model?.totalBytes)
@@ -46,31 +46,26 @@ class HomeUpdateCardTest {
 
     @Test
     fun downloadFailedShowsCardWithVersion() {
-        val model = HomeUpdateCards.model(UpdateState.DownloadFailed(info("1.4.2")), null)
+        val model = HomeUpdateCards.model(UpdateState.DownloadFailed(info("1.4.2")))
         assertEquals(HomeUpdateKind.FAILED, model?.kind)
         assertEquals("1.4.2", model?.version)
     }
 
     @Test
-    fun laterHidesAvailableCardForSameVersionOnly() {
-        val dismissed = HomeUpdateCards.dismissedVersionAfterLater("1.4.2")
-        assertEquals("1.4.2", dismissed)
-        assertNull(HomeUpdateCards.model(UpdateState.Available(info("1.4.2"), 1L), dismissed))
-        assertNull(HomeUpdateCards.model(UpdateState.DownloadFailed(info("1.4.2")), dismissed))
-        // A newer release shows again even though an older version was dismissed.
-        val newer = HomeUpdateCards.model(UpdateState.Available(info("1.4.3"), 1L), dismissed)
-        assertEquals(HomeUpdateKind.AVAILABLE, newer?.kind)
-        assertEquals("1.4.3", newer?.version)
+    fun availableUpdateIsNeverSuppressedByAStoredVersion() {
+        // Update dismissal is session-only; the model has no persisted dismissal input, so a
+        // fresh foreground check always yields an actionable card for the release.
+        val available = HomeUpdateCards.model(UpdateState.Available(info("1.4.2"), 1L))
+        val failed = HomeUpdateCards.model(UpdateState.DownloadFailed(info("1.4.2")))
+        assertEquals(HomeUpdateKind.AVAILABLE, available?.kind)
+        assertEquals(HomeUpdateKind.FAILED, failed?.kind)
     }
 
     @Test
-    fun completedDownloadIsNeverHiddenByLaterAndShowsInstall() {
-        val dismissed = HomeUpdateCards.dismissedVersionAfterLater("1.4.2")
-        val model = HomeUpdateCards.model(UpdateState.Downloaded(info("1.4.2"), "/tmp/a.apk"), dismissed)
+    fun completedDownloadShowsInstall() {
+        val model = HomeUpdateCards.model(UpdateState.Downloaded(info("1.4.2"), "/tmp/a.apk"))
         assertEquals(HomeUpdateKind.DOWNLOADED, model?.kind)
-        // Downloading is also not suppressed while a previous version was dismissed.
-        val downloading = HomeUpdateCards.model(UpdateState.Downloading(info("1.4.2"), 1L, 2L), dismissed)
-        assertEquals(HomeUpdateKind.DOWNLOADING, downloading?.kind)
+        assertEquals("1.4.2", model?.version)
     }
 
     @Test

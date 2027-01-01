@@ -151,17 +151,25 @@ class SettingsStore(context: Context) {
         get() = prefs.getBoolean(KEY_CONNECTIONS_ONBOARDED, false)
         set(value) = edited { it.putBoolean(KEY_CONNECTIONS_ONBOARDED, value) }
 
-    /** Automatic update check on launch, at most once every 24 hours (default on). */
+    /** Automatic update check on every launch and return to the app (default on). */
     var updateAutoCheck: Boolean
         get() = prefs.getBoolean(KEY_UPDATE_AUTO_CHECK, true)
         set(value) = edited { it.putBoolean(KEY_UPDATE_AUTO_CHECK, value) }
+
+    /** Opt in to GitHub pre-releases in update checks (default off; not recommended). */
+    var updateIncludePrereleases: Boolean
+        get() = prefs.getBoolean(KEY_UPDATE_PRERELEASES, false)
+        set(value) = edited { it.putBoolean(KEY_UPDATE_PRERELEASES, value) }
 
     /** Wall-clock millis of the last update check (0 = never checked). */
     var updateLastCheck: Long
         get() = prefs.getLong(KEY_UPDATE_LAST_CHECK, 0L)
         set(value) = edited { it.putLong(KEY_UPDATE_LAST_CHECK, value) }
 
-    /** Version whose Home update banner was dismissed (null = not dismissed). */
+    /**
+     * Legacy key from builds where "Later" persisted across launches. Update dismissal is now
+     * session-only and this value is ignored; kept so old settings/backups still round-trip.
+     */
     var updateDismissedVersion: String?
         get() = prefs.getString(KEY_UPDATE_DISMISSED, null)
         set(value) = edited { putOrRemove(it, KEY_UPDATE_DISMISSED, value) }
@@ -322,6 +330,7 @@ class SettingsStore(context: Context) {
         private const val KEY_ONBOARDING_TARGETS_DONE = "onboarding_targets_done"
         private const val KEY_CONNECTIONS_ONBOARDED = "connections_onboarded"
         private const val KEY_UPDATE_AUTO_CHECK = "update_auto_check"
+        private const val KEY_UPDATE_PRERELEASES = "update_include_prereleases"
         private const val KEY_UPDATE_LAST_CHECK = "update_last_check"
         private const val KEY_UPDATE_DISMISSED = "update_dismissed_version"
         private const val KEY_EXPLICIT_POLICY = "explicit_policy"
