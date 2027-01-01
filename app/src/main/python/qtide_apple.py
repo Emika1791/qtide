@@ -38,6 +38,25 @@ _AMP_ORIGIN = "https://music.apple.com"
 _STORE_SONG = "https://music.apple.com/%s/song/%s"
 _QUALITIES = ("hires", "lossless", "high")
 
+def resolve_requested_quality(quality: str | None, fallback: str = "hires") -> str:
+    """Strict BitChord ceiling resolver for Apple bridge without upgrading above requested tier."""
+    try:
+        from qtide_quality_bridge import resolve_apple_quality
+        resolved = resolve_apple_quality(quality, fallback=fallback)
+        if resolved in _QUALITIES:
+            return resolved
+    except Exception:
+        pass
+    norm = str(quality or fallback).strip().lower().replace("-", "_").replace(" ", "_")
+    if norm in ("hi_res", "hi_res_lossless", "uhd", "max", "atmos", "dolby_atmos", "spatial_atmos", "ra360", "spatial_ra360"):
+        return "hires"
+    if norm in ("lossless", "cd", "flac", "hd", "alac"):
+        return "lossless"
+    if norm in ("high", "sd", "low", "ld", "aac"):
+        return "high"
+    return fallback if fallback in _QUALITIES else "hires"
+
+
 
 def _json(payload: dict) -> str:
     return json.dumps(payload, ensure_ascii=False)
@@ -712,14 +731,13 @@ def download(state_dir: str, track_id: str, quality: str, atmos: bool, out_path:
         tid = str(track_id or "").strip()
         if not tid.isdigit() or len(tid) > 20:
             return _json({"error": "bad_request", "message": "invalid track id"})
-        tier = str(quality or "hires").strip().lower()
-        if tier == "hi-res":
-            tier = "hires"
-        if tier not in _QUALITIES:
-            tier = "hires"
+        tier = resolve_requested_quality(quality, fallback="hires")
         if tier == "hires" and bool(atmos):
             primary, priority = "atmos", ("alac", "aac")
-        elif tier in ("hires", "lossless"):
+        elif tier == "hires":
+            primary, priority = "alac", ("aac",)
+        elif tier == "lossless":
+            # Ceiling semantics: keep ALAC without forcing Atmos on Lossless requests.
             primary, priority = "alac", ("aac",)
         else:
             primary, priority = "aac", ("alac",)
