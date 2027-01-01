@@ -83,8 +83,8 @@ class UpdateRepository(
     }
 
     companion object {
-        const val DEFAULT_REPO = "ggottes/qtide"
-        const val RELEASES_URL = "https://github.com/ggottes/qtide/releases"
+        const val DEFAULT_REPO = "Emika1791/qtide-unofficial-by-Emika"
+        const val RELEASES_URL = "https://github.com/Emika1791/qtide-unofficial-by-Emika/release"
 
         private val TAG_VERSION = Regex("^[vV]?(\\d+(?:\\.\\d+)*)")
 
