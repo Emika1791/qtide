@@ -58,14 +58,17 @@ jobs:
           KEY_PASSWORD: ${{ secrets.QTIDE_KEY_PASSWORD }}
         run: |
           if [ -n "$KEYSTORE_B64" ]; then
-            mkdir -p .secrets
-            echo "$KEYSTORE_B64" | base64 -d > .secrets/release.jks
+            mkdir -p .secrets app/.secrets
+            printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > .secrets/release.jks
+            cp .secrets/release.jks app/.secrets/release.jks
+            test -s .secrets/release.jks
             cat > keystore.properties <<EOF
-          storeFile=.secrets/release.jks
+          storeFile=${GITHUB_WORKSPACE}/.secrets/release.jks
           storePassword=${STORE_PASSWORD}
           keyAlias=${KEY_ALIAS}
           keyPassword=${KEY_PASSWORD}
           EOF
+            cp keystore.properties app/keystore.properties
           fi
 
       - name: Read app version
@@ -112,4 +115,4 @@ jobs:
 
       - name: Cleanup signing material
         if: always()
-        run: rm -rf keystore.properties .secrets
+        run: rm -rf keystore.properties app/keystore.properties .secrets app/.secrets
