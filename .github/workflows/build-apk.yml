@@ -2,10 +2,21 @@ name: Build Qtide APK
 
 on:
   workflow_dispatch:
+    inputs:
+      variant:
+        description: "Build variant"
+        type: choice
+        default: debug
+        options:
+          - debug
+          - release
+          - both
 
 jobs:
   build-apk:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
 
     steps:
       - name: Checkout code
@@ -16,23 +27,90 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+          cache: gradle
 
-      - name: Set up Python 3.13 (Required by Chaquopy)
+      - name: Set up Python 3.13 (Chaquopy)
+        id: python
         uses: actions/setup-python@v5
         with:
           python-version: "3.13"
+          cache: pip
+
+      - name: Cache Chaquopy & Gradle extra state
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.cache/chaquopy
+          key: qtide-cache-${{ runner.os }}-${{ hashFiles('gradle/wrapper/gradle-wrapper.properties', 'build.gradle.kts', 'app/build.gradle.kts', 'gradle/libs.versions.toml') }}
+          restore-keys: |
+            qtide-cache-${{ runner.os }}-
 
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Build Debug APK
+      - name: Prepare release signing (if secrets provided)
+        if: inputs.variant == 'release' || inputs.variant == 'both'
         env:
-          QTIDE_BUILD_PYTHON: python3
-        run: ./gradlew assembleDebug
+          KEYSTORE_B64: ${{ secrets.QTIDE_KEYSTORE_B64 }}
+          STORE_PASSWORD: ${{ secrets.QTIDE_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.QTIDE_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.QTIDE_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            mkdir -p .secrets
+            echo "$KEYSTORE_B64" | base64 -d > .secrets/release.jks
+            cat > keystore.properties <<EOF
+          storeFile=.secrets/release.jks
+          storePassword=${STORE_PASSWORD}
+          keyAlias=${KEY_ALIAS}
+          keyPassword=${KEY_PASSWORD}
+          EOF
+          fi
 
-      - name: Upload APK
+      - name: Read app version
+        id: ver
+        run: |
+          VERSION_NAME=$(sed -n 's/.*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts | head -n1)
+          VERSION_CODE=$(sed -n 's/.*versionCode = \([0-9]*\).*/\1/p' app/build.gradle.kts | head -n1)
+          echo "name=${VERSION_NAME:-unknown}" >> "$GITHUB_OUTPUT"
+          echo "code=${VERSION_CODE:-0}" >> "$GITHUB_OUTPUT"
+
+      - name: Build APKs
+        env:
+          QTIDE_BUILD_PYTHON: ${{ steps.python.outputs.python-path }}
+          ORG_GRADLE_PROJECT_org_gradle_caching: "true"
+        run: |
+          case "${{ inputs.variant }}" in
+            debug)   ./gradlew assembleDebug --build-cache ;;
+            release) ./gradlew assembleRelease --build-cache ;;
+            both)    ./gradlew assembleDebug assembleRelease --build-cache ;;
+          esac
+
+      - name: Verify, checksum & zip artifacts
+        id: pkg
+        run: |
+          mkdir -p artifacts
+          if [ -d app/build/outputs/apk/debug ]; then
+            cp app/build/outputs/apk/debug/*.apk artifacts/ 2>/dev/null || true
+          fi
+          if [ -d app/build/outputs/apk/release ]; then
+            cp app/build/outputs/apk/release/*.apk artifacts/ 2>/dev/null || true
+          fi
+          ls -lh artifacts/
+          (cd artifacts && sha256sum *.apk > SHA256SUMS.txt)
+          ZIP_NAME="qtide-${{ steps.ver.outputs.name }}-vc${{ steps.ver.outputs.code }}-${{ inputs.variant }}.zip"
+          (cd artifacts && zip -r "../${ZIP_NAME}" *.apk SHA256SUMS.txt)
+          echo "zip_name=${ZIP_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload ZIP artifact
         uses: actions/upload-artifact@v4
         with:
-          name: qtide-1-7-5
-          path: app/build/outputs/apk/debug/*.apk
-          
+          name: qtide-${{ steps.ver.outputs.name }}-vc${{ steps.ver.outputs.code }}-${{ inputs.variant }}
+          path: ${{ steps.pkg.outputs.zip_name }}
+          if-no-files-found: error
+
+      - name: Cleanup signing material
+        if: always()
+        run: rm -rf keystore.properties .secrets
