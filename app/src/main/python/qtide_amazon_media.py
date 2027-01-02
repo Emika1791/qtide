@@ -47,6 +47,19 @@ LINEAR_TIER_RANK = {"LD": 0, "SD": 1, "HD": 2, "UHD": 3}
 SUB_LEVEL = {"LOW": 0, "MEDIUM": 1, "HIGH": 2}
 DEFAULT_QUALITY = "HD"
 
+def resolve_bitchord_amazon_quality(quality: object, fallback: str = DEFAULT_QUALITY) -> str:
+    """Normalizes BitChord/Qtide quality strings to Amazon tier codes with ceiling semantics."""
+    try:
+        from qtide_quality_bridge import resolve_amazon_quality
+        raw = None if quality is None else str(quality)
+        return resolve_amazon_quality(raw, fallback=fallback)
+    except Exception:
+        q = _text(quality).strip().upper()
+        if q in ("SPATIAL_ATMOS", "SPATIAL_RA360", "UHD", "HD", "SD", "LD"):
+            return q
+        return fallback
+
+
 ATMOS_CODECS = ["ec-3", "ec3", "eac3", "ac-3", "ac3", "ac-4", "ac4"]
 RA360_CODECS = ["mha1", "mhm1", "mha", "mhm"]
 
@@ -258,7 +271,8 @@ def select_representation(track_asin: str, representations: list[dict], quality:
     if not representations:
         return None
 
-    parsed = parse_quality(quality)
+    effective_quality = resolve_bitchord_amazon_quality(quality, fallback=DEFAULT_QUALITY)
+    parsed = parse_quality(effective_quality)
     kind, tier, level = parsed["kind"], parsed["tier"], parsed["level"]
     if kind is None:
         kind = "LINEAR"
@@ -274,7 +288,7 @@ def select_representation(track_asin: str, representations: list[dict], quality:
 
     if rep is None:
         return None
-    return {"track_asin": track_asin, "mpd_representation": rep, "quality": _text(quality)}
+    return {"track_asin": track_asin, "mpd_representation": rep, "quality": effective_quality}
 
 
 # Native vs playback output specs. Playback keeps E-AC-3 / AC-4 / 360RA inside
