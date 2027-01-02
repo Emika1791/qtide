@@ -43,6 +43,11 @@ class ChaquopyAppleEngine(
         return Python.getInstance()
     }
 
+    /** Loads Chaquopy and the Apple bridge module only; no session or media request. */
+    fun warmUpModule() {
+        module
+    }
+
     /** Calls one bridge function and returns its JSON object; I/O failures map to upstream errors. */
     private fun call(function: String, vararg args: Any?): JSONObject = synchronized(lock) {
         invoke(function, *args)

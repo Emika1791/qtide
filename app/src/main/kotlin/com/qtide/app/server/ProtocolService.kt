@@ -14,6 +14,7 @@ import com.qtide.core.server.ServerStats
 import com.qtide.core.server.TokenManager
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.Future
 
 /**
  * Owns the core server objects for one service lifetime: token manager, audio cache,
@@ -49,6 +50,7 @@ class ProtocolService(
     private val fallbackAttempts: Int = DEFAULT_FALLBACK_ATTEMPTS,
 ) {
     private val addonAuth = BitChordAddonAuth(httpClient)
+    private val runtimeWarmup = RuntimeWarmup()
 
     private val router = Router(
         pathKey = pathKey,
@@ -79,6 +81,16 @@ class ProtocolService(
 
     /** True while a cache download/decrypt job is still running (idle auto-stop must wait for it). */
     fun hasActiveDownloads(): Boolean = jobs.hasActiveJobs()
+
+    /**
+     * Starts one shared, process-local warm-up. Initializers must only load local runtime
+     * modules/caches; they must not search, resolve, authenticate, or download media.
+     */
+    fun warmUp(initializers: List<() -> Unit>): Future<RuntimeWarmup.Result> =
+        runtimeWarmup.start(initializers)
+
+    fun warmUpTimeout(timeoutMs: Long): RuntimeWarmup.Result =
+        runtimeWarmup.markTimedOut(timeoutMs)
 
     /** Binds [bindHost]:[port] and starts accepting; throws BindException when the port is taken. */
     @Throws(IOException::class)
@@ -128,6 +140,7 @@ class ProtocolService(
         server = null
         tokens.clear()
         jobs.shutdownNow()
+        runtimeWarmup.close()
     }
 
     companion object {

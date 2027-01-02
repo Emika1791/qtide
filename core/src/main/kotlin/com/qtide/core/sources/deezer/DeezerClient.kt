@@ -70,6 +70,12 @@ class DeezerClient(
 
     override fun verify(secret: SecretSource): AccountInfo? = DeezerAuth.verify(secret, http)
 
+    /** Opens and caches the ARL gateway session without searching or resolving media. */
+    fun warmUpSession() {
+        val arl = arlOrThrow()
+        synchronized(lock) { ensureSessionLocked(arl) }
+    }
+
     override fun search(query: String, quality: Quality): List<TrackCandidate> {
         val q = ExplicitEditions.cleanQuery(query)
         if (q.isEmpty()) return emptyList()

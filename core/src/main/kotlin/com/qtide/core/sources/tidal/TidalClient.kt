@@ -77,6 +77,11 @@ class TidalClient(
 
     override fun verify(secret: SecretSource): AccountInfo? = TidalAuth.verify(secret, http)
 
+    /** Opens and caches the refresh-token session without issuing catalog or media requests. */
+    fun warmUpSession() {
+        sessionOrThrow()
+    }
+
     // ---- session -------------------------------------------------------------
 
     private fun reset() {

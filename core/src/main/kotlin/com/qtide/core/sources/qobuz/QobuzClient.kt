@@ -45,6 +45,11 @@ class QobuzClient(
 
     override fun verify(secret: SecretSource): AccountInfo? = QobuzAuth.verify(secret, http)
 
+    /** Parses the live token/app pair so the first request does not pay local session setup. */
+    fun warmUpSession() {
+        sessionOrThrow()
+    }
+
     override fun search(query: String, quality: Quality): List<TrackCandidate> {
         val q = ExplicitEditions.cleanQuery(query)
         if (q.isEmpty()) return emptyList()

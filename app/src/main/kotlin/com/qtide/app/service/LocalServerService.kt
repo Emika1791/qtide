@@ -16,17 +16,32 @@ import com.qtide.app.AppContainer
 import com.qtide.app.MainActivity
 import com.qtide.app.QtideApplication
 import com.qtide.app.R
+import com.qtide.app.server.ChaquopyAmazonEngine
+import com.qtide.app.server.ChaquopyAppleEngine
 import com.qtide.app.server.ProtocolService
 import com.qtide.app.server.ServiceRegistry
 import com.qtide.app.util.AppLocale
 import com.qtide.core.search.ExplicitPolicy
+import com.qtide.core.model.SecretSource
+import com.qtide.core.model.Service
+import com.qtide.core.net.OkHttpHttpClient
 import com.qtide.core.server.AudioCache
 import com.qtide.core.server.IdleAutoStop
 import com.qtide.core.server.RequestLogMasker
+import com.qtide.core.sources.deezer.DeezerClient
+import com.qtide.core.sources.qobuz.QobuzClient
+import com.qtide.core.sources.tidal.TidalClient
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import java.net.BindException
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 sealed interface ServerState {
     data object Stopped : ServerState
@@ -59,6 +74,7 @@ class LocalServerService : Service() {
     private val idleAutoStop = IdleAutoStop()
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
     private val idleCheck = Runnable { checkIdle() }
+    private val warmupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun attachBaseContext(base: Context) {
         super.attachBaseContext(AppLocale.wrap(base))
@@ -154,18 +170,22 @@ class LocalServerService : Service() {
             maxBytes = container.settings.cacheMaxMb.toLong() * 1024L * 1024L,
             maxFiles = container.settings.cacheMaxFiles,
         )
+        val sharedHttpClient = OkHttpHttpClient()
+        val registry = ServiceRegistry(
+            ServiceRegistry.productionBackends(
+                container.secretSource,
+                http = sharedHttpClient,
+                appleEngine = container.appleEngine,
+                amazonEngine = container.amazonEngine,
+            ),
+        )
         val p = ProtocolService(
             context = applicationContext,
             pathKey = pathKey,
             port = port,
-            registry = ServiceRegistry(
-                ServiceRegistry.productionBackends(
-                    container.secretSource,
-                    appleEngine = container.appleEngine,
-                    amazonEngine = container.amazonEngine,
-                ),
-            ),
+            registry = registry,
             cache = cache,
+            httpClient = sharedHttpClient,
             requestLogger = { req, status, bytes, ms ->
                 val line = RequestLogMasker.format(
                     method = req.method,
@@ -206,6 +226,7 @@ class LocalServerService : Service() {
             idleAutoStop.noteActivity()
             scheduleIdleCheck()
             updateNotification()
+            startRuntimeWarmup(p, registry)
         } catch (e: BindException) {
             // Keep the foreground service alive with a "port busy" notification so the
             // user can close the other app and press Start again from the UI.
@@ -221,6 +242,67 @@ class LocalServerService : Service() {
             ServerWatchdogReceiver.cancel(this)
             runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
             stopSelf()
+        }
+    }
+
+    /**
+     * Loads only enabled local bridge modules after the socket is available. A slow or failing
+     * module cannot stop the server. Provider session warm-up may perform only the provider's
+     * account/session handshake; it never performs catalog search, resolve, or media download.
+     */
+    private fun startRuntimeWarmup(p: ProtocolService, registry: ServiceRegistry) {
+        val initializers = buildList {
+            addProviderWarmup(this, registry, Service.TIDAL, SecretSource.TIDAL_REFRESH_TOKEN)
+            addProviderWarmup(this, registry, Service.QOBUZ, SecretSource.QOBUZ_USER_TOKEN)
+            addProviderWarmup(this, registry, Service.DEEZER, SecretSource.DEEZER_ARL)
+            if (container.appleStateDir.resolve("session.json").isFile) {
+                (container.appleEngine as? ChaquopyAppleEngine)?.let { add { it.warmUpModule() } }
+            }
+            if (!container.secretSource.get(com.qtide.core.model.SecretSource.AMAZON_CREDENTIALS).isNullOrBlank()) {
+                (container.amazonEngine as? ChaquopyAmazonEngine)?.let { add { it.warmUpModule() } }
+            }
+        }
+        if (initializers.isEmpty()) return
+        warmupScope.launch {
+            val future = p.warmUp(initializers)
+            val result = try {
+                future.get(RUNTIME_WARMUP_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            } catch (_: TimeoutException) {
+                p.warmUpTimeout(RUNTIME_WARMUP_TIMEOUT_MS)
+            } catch (e: Exception) {
+                container.log.warn("service", "runtime warm-up failed: ${e.javaClass.simpleName}")
+                null
+            }
+            result?.let {
+                if (it.state == com.qtide.app.server.RuntimeWarmup.State.READY) {
+                    container.log.info("service", "runtime warm-up ready in ${it.elapsedMs}ms")
+                } else {
+                    container.log.warn("service", "runtime warm-up ${it.state.name.lowercase()}")
+                }
+            }
+        }
+    }
+
+    private fun addProviderWarmup(
+        initializers: MutableList<() -> Unit>,
+        registry: ServiceRegistry,
+        service: Service,
+        secretName: String,
+    ) {
+        if (container.secretSource.get(secretName).isNullOrBlank()) return
+        val backend = registry.backend(service) ?: return
+        initializers += {
+            runCatching {
+                when (backend) {
+                    is TidalClient -> backend.warmUpSession()
+                    is QobuzClient -> backend.warmUpSession()
+                    is DeezerClient -> backend.warmUpSession()
+                    else -> backend.verify(container.secretSource)
+                }
+            }
+                .onFailure { error ->
+                    container.log.warn("service", "$service session warm-up failed: ${error.javaClass.simpleName}")
+                }
         }
     }
 
@@ -272,6 +354,7 @@ class LocalServerService : Service() {
     }
 
     override fun onDestroy() {
+        warmupScope.cancel()
         mainHandler.removeCallbacks(idleCheck)
         protocol?.stop()
         protocol = null
@@ -399,6 +482,7 @@ class LocalServerService : Service() {
         const val LOOPBACK_BIND_HOST = "127.0.0.1"
         const val LAN_BIND_HOST = "0.0.0.0"
         private const val IDLE_CHECK_INTERVAL_MS = 15_000L
+        private const val RUNTIME_WARMUP_TIMEOUT_MS = 2_500L
 
         private val _state = MutableStateFlow<ServerState>(ServerState.Stopped)
 
